@@ -1,0 +1,156 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use ghostty_vt::{
+    fmt::{Formatter, FormatterOptions},
+    snapshot,
+};
+use serde_json::{Value, json};
+
+const MW: &str = env!("CARGO_BIN_EXE_mw");
+
+struct Server {
+    process: Child,
+    dir: tempfile::TempDir,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+type Stream = BufReader<UnixStream>;
+
+fn read(stream: &mut Stream) -> Value {
+    let mut line = String::new();
+    assert_ne!(
+        stream.read_line(&mut line).unwrap(),
+        0,
+        "server disconnected"
+    );
+    let result: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(result["v"], 1);
+    result
+}
+
+impl Server {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Command::new(MW)
+            .args(["--socket", dir.path().join("mw").to_str().unwrap(), "serve"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(process.stderr.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert!(ready.contains("listening"), "{ready}");
+        Self { process, dir }
+    }
+
+    fn connect(&self, mut request: Value) -> Stream {
+        let mut socket = UnixStream::connect(self.dir.path().join("mw")).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        request["v"] = 1.into();
+        writeln!(socket, "{request}").unwrap();
+        BufReader::new(socket)
+    }
+
+    fn call(&self, request: Value) -> Value {
+        read(&mut self.connect(request))
+    }
+
+    fn cli(&self, args: &[&str]) -> String {
+        let output = Command::new(MW)
+            .env("MW_SOCKET", self.dir.path().join("mw"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn disconnected_terminal_restores_screen_and_keeps_running() {
+    let server = Server::start();
+    let script = r#"
+        printf 'before\033[2K\r\033[32mafter\033[0m'
+        "$1" status working ready
+        read -r line
+        printf '\r\n%s:%s:%s:' "$MW_BOX_ID" "$MW_PROTOCOL" "$line"
+        stty size
+    "#;
+    assert_eq!(
+        server.cli(&["new", "--", "sh", "-c", script, "sh", MW]),
+        "1\n"
+    );
+    let mut watch = server.connect(json!({"op":"watch"}));
+    while read(&mut watch)["boxes"][0]["message"] != "ready" {}
+    drop(watch);
+    let mut stream = server.connect(json!({"op":"attach","id":1}));
+    let snapshot = read(&mut stream);
+    let bytes = BASE64_STANDARD
+        .decode(snapshot["data"].as_str().unwrap())
+        .unwrap();
+    let terminal = snapshot::Decoder::from_slice(&bytes).decode().unwrap();
+    let screen = Formatter::new(&terminal, FormatterOptions::new())
+        .unwrap()
+        .format_alloc()
+        .unwrap();
+    let text = std::str::from_utf8(&screen).unwrap();
+    assert!(text.contains("after") && !text.contains("before"), "{text}");
+    assert!(server.call(json!({"op":"resize","id":1,"cols":0,"rows":5}))["error"].is_string());
+    assert_eq!(
+        server.call(json!({"op":"resize","id":1,"cols":72,"rows":18}))["ok"],
+        true
+    );
+    assert_eq!(read(&mut stream)["event"], "resize");
+    drop(stream);
+    server.cli(&["send", "1", "hello", "--enter"]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    while read(&mut watch)["boxes"][0]["running"] == true {}
+    let text = server.cli(&["capture", "1"]);
+    assert!(text.contains("1:1:hello:18 72"), "{text}");
+    server.cli(&["close", "1"]);
+    assert_eq!(read(&mut watch)["boxes"], json!([]));
+}
+
+#[test]
+fn only_the_current_question_can_receive_a_reply() {
+    let server = Server::start();
+    server.cli(&["new", "--", "cat"]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    assert_eq!(read(&mut watch)["boxes"][0]["status"], "idle");
+    let ask = json!({"op":"ask","id":1,"question":"Run tests?"});
+    let first = server.connect(ask.clone());
+    let old = read(&mut watch)["boxes"][0]["token"].clone();
+    assert!(old.is_number());
+    assert!(server.call(ask.clone())["error"].is_string());
+    drop(first);
+    assert_eq!(read(&mut watch)["boxes"][0]["status"], "idle");
+    let mut agent = server.connect(ask);
+    let current = read(&mut watch)["boxes"][0].clone();
+    assert_eq!(current["status"], "waiting");
+    assert!(
+        server.call(json!({"op":"answer","id":1,"token":old,"text":"stale"}))["error"].is_string()
+    );
+    server.cli(&["answer", "1", &current["token"].to_string(), "yes"]);
+    assert_eq!(read(&mut agent)["text"], "yes");
+    assert_eq!(read(&mut watch)["boxes"][0]["status"], "working");
+    assert!(!server.cli(&["capture", "1"]).contains("yes"));
+}

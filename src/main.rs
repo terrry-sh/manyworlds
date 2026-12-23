@@ -1,0 +1,180 @@
+mod protocol;
+mod pty;
+mod server;
+
+use std::{env, path::PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use clap::{Parser, Subcommand};
+use protocol::{Request, Status};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+};
+
+#[derive(Parser)]
+#[command(version, about = "Manyworlds terminal server and control CLI")]
+struct Cli {
+    #[arg(long, env = "MW_SOCKET", global = true)]
+    socket: Option<PathBuf>,
+    #[arg(long, global = true, help = "Print the protocol response as JSON")]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the per-user server in the foreground.
+    Serve,
+    /// Start a box in the current directory. Defaults to the server's shell.
+    New {
+        #[arg(long, default_value = "Main")]
+        session: String,
+        #[arg(long, default_value = "Terminal")]
+        window: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// List sessions, windows and boxes.
+    List,
+    /// Read a terminal as plain text.
+    Capture { id: u32 },
+    /// Send literal text to a terminal.
+    Send {
+        id: u32,
+        text: String,
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Terminate and remove a box.
+    Close { id: u32 },
+    /// Publish agent activity from inside a box.
+    Status {
+        #[arg(long, env = "MW_BOX_ID")]
+        id: u32,
+        status: Status,
+        #[arg(default_value = "")]
+        message: String,
+    },
+    /// Ask the operator a question and wait for a reply on stdout.
+    Ask {
+        #[arg(long, env = "MW_BOX_ID")]
+        id: u32,
+        question: String,
+    },
+    /// Answer a pending question using the token from `mw list`.
+    Answer { id: u32, token: u32, text: String },
+}
+
+fn socket_path(path: Option<PathBuf>) -> Result<PathBuf> {
+    let path = match path {
+        Some(path) => path,
+        None => env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+            .context("set XDG_RUNTIME_DIR or MW_SOCKET")?
+            .join("manyworlds/server.sock"),
+    };
+    ensure!(path.is_absolute(), "socket path must be absolute");
+    Ok(path)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let socket = socket_path(cli.socket)?;
+    let request = match cli.command {
+        Command::Serve => {
+            return tokio::task::LocalSet::new()
+                .run_until(server::serve(socket))
+                .await;
+        }
+        Command::New {
+            session,
+            window,
+            name,
+            argv,
+        } => Request::New {
+            session,
+            window,
+            name,
+            argv,
+            cwd: Some(env::current_dir()?),
+        },
+        Command::List => Request::List,
+        Command::Capture { id } => Request::Capture { id },
+        Command::Send {
+            id,
+            mut text,
+            enter,
+        } => {
+            if enter {
+                text.push('\r');
+            }
+            Request::Input {
+                id,
+                data: BASE64_STANDARD.encode(text),
+            }
+        }
+        Command::Close { id } => Request::Close { id },
+        Command::Status {
+            id,
+            status,
+            message,
+        } => Request::Status {
+            id,
+            status,
+            message,
+        },
+        Command::Ask { id, question } => Request::Ask { id, question },
+        Command::Answer { id, token, text } => Request::Answer { id, token, text },
+    };
+    let mut stream = UnixStream::connect(&socket)
+        .await
+        .with_context(|| format!("connect to {} (start `mw serve` first)", socket.display()))?;
+    let frame = protocol::frame(serde_json::to_value(request)?);
+    stream.write_all(&frame).await?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).await?;
+    let result: Value =
+        serde_json::from_str(&reply).context("invalid or missing server response")?;
+    ensure!(result["v"] == 1, "unsupported server version");
+    if cli.json {
+        print!("{reply}");
+    }
+    if let Some(error) = result["error"].as_str() {
+        bail!("{error}");
+    }
+    if cli.json {
+        return Ok(());
+    }
+    if let Some(boxes) = result["boxes"].as_array() {
+        for b in boxes {
+            let field = |k: &str| b[k].as_str().unwrap_or("");
+            let token = b["token"]
+                .as_u64()
+                .map(|n| format!(" [question {n}]"))
+                .unwrap_or_default();
+            println!(
+                "{}\t{} / {} / {}\t{}{}  {}",
+                b["id"],
+                field("session"),
+                field("window"),
+                field("name"),
+                field("status"),
+                token,
+                field("message")
+            );
+        }
+    } else if let Some(text) = result["text"].as_str() {
+        println!("{text}");
+    } else if let Some(id) = result["id"].as_u64() {
+        println!("{id}");
+    }
+    Ok(())
+}

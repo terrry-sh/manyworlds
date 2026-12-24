@@ -25,6 +25,8 @@ pub enum Request {
         cwd: Option<PathBuf>,
         #[serde(default)]
         argv: Vec<String>,
+        #[serde(default)]
+        agent: bool,
     },
     Close {
         id: u32,

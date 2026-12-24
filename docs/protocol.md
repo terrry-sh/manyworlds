@@ -2,8 +2,8 @@
 
 ## Transport
 
-Connect to the Unix stream socket at `MW_SOCKET` (absolute path). The server
-exports the resolved path to each child. Default:
+The control API uses the Unix stream socket at `MW_SOCKET` (absolute path).
+The server exports the resolved path to ordinary boxes. Default:
 `$XDG_RUNTIME_DIR/manyworlds/server.sock`, or
 `$HOME/.local/state/manyworlds/server.sock` without `XDG_RUNTIME_DIR`. The
 socket is mode `0600` and accepts only the server's effective UID. This is a
@@ -18,11 +18,62 @@ Unknown operations and versions are errors. Ignore unknown response fields.
 The server closes connections on oversized or incomplete lines. Responses,
 particularly snapshots, may be larger than requests.
 
-## Agent contract
+## Direct agent channel
 
-An agent launched in a box inherits `MW_PROTOCOL=1` and `MW_BOX_ID` (decimal
-integer). Use that ID and `MW_SOCKET`; no terminal escape sequences or output
-parsing are needed. All examples show individual lines on the wire.
+Use `mw new --agent -- your-agent` or set `"agent":true` on `new` with an
+explicit command. The server creates a Unix socket pair before launch. The
+agent inherits one connected, blocking, full-duplex socket and receives its
+decimal file descriptor as `MW_AGENT_FD`, plus `MW_PROTOCOL=1` and `MW_BOX_ID`.
+`MW_SOCKET` is omitted. Fail explicitly if the descriptor is missing; do not
+fall back to terminal I/O. Mark the descriptor non-inheritable before spawning
+helpers so they cannot accidentally consume a reply.
+
+The framing above applies. Only `status` and `ask` are accepted. **Omit `id`**:
+the server binds the channel to the launched box and rejects explicit IDs.
+Send one request at a time. An `ask` blocks until answered; sending more data
+while it is pending cancels the question and ends the channel. After a reply,
+reuse the same socket. EOF means the channel has ended. Closing the channel
+cancels a pending question; closing the box or exiting the process ends the
+channel. Disconnecting the GUI does neither.
+
+This limits the API available on the inherited descriptor. It is not an OS
+sandbox: a process with the user's privileges may separately be able to open
+the control socket.
+
+Example using only Python's standard library:
+
+```python
+import json
+import os
+import socket
+
+fd = int(os.environ["MW_AGENT_FD"])
+os.set_inheritable(fd, False)
+channel = socket.socket(fileno=fd)
+replies = channel.makefile("rb")
+
+def request(op, **fields):
+    data = json.dumps({"v": 1, "op": op, **fields}).encode() + b"\n"
+    channel.sendall(data)
+    line = replies.readline()
+    if not line:
+        raise ConnectionError("agent channel closed")
+    reply = json.loads(line)
+    if reply.get("v") != 1 or "error" in reply:
+        raise RuntimeError(reply.get("error", "unexpected protocol version"))
+    return reply
+
+request("status", status="working", message="Checking project")
+suite = request("ask", question="Which suite?")["text"]
+request("status", status="working", message="Preparing tests")
+```
+
+## Status and question semantics
+
+These apply to both transports. The wire examples below use the **control**
+socket, where the box `id` is required. Ordinary programs get it from
+`MW_BOX_ID`. The CLI and Qt client answer questions on this socket regardless
+of how the question was asked.
 
 Report activity using `status`. `message` is optional and replaces the previous
 message. Status is one of `idle`, `working`, `waiting`, `done`, `failed`.
@@ -33,7 +84,7 @@ message. Status is one of `idle`, `working`, `waiting`, `done`, `failed`.
 {"v":1,"ok":true}
 ```
 
-For a response **open a dedicated connection**, send `ask`, and keep both
+On the control socket **open a dedicated connection**, send `ask`, and keep both
 directions open without sending more bytes. The server marks the box `waiting`
 and publishes a non-null question token to watchers. It allows one outstanding
 question per box and rejects other `ask` and `status` requests while pending.
@@ -51,7 +102,7 @@ the exact token (e.g. `12`). Only the first matching answer succeeds.
 ```
 
 The box returns to `working`. The original `ask` receives the following
-response, followed by EOF:
+response, followed by EOF on the control socket only:
 
 ```json
 {"v":1,"text":"integration"}
@@ -68,7 +119,7 @@ characters. IDs and tokens are scoped to one server lifetime.
 
 | `op` | Fields | Result in addition to `v` |
 | --- | --- | --- |
-| `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array | `ok:true`, numeric `id` |
+| `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array, `agent` boolean (default false) | `ok:true`, numeric `id` |
 | `list` | none | `boxes` array |
 | `watch` | none | initial list and replacement lists on changes |
 | `capture` | `id` | `text` from Ghostty's plain text formatter |

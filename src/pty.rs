@@ -2,7 +2,7 @@ use std::{
     env,
     fs::File,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::net::UnixStream},
     path::Path,
     rc::Rc,
 };
@@ -17,7 +17,7 @@ use tokio::{
     io::{Interest, unix::AsyncFd},
     process::{Child, Command},
     sync::mpsc,
-    task::{self, JoinHandle},
+    task::JoinSet,
 };
 
 pub const COLS: u16 = 100;
@@ -32,17 +32,23 @@ fn size(cols: u16, rows: u16) -> Winsize {
     }
 }
 
+pub enum Integration<'a> {
+    Control(&'a Path),
+    Agent(UnixStream),
+}
+
 pub struct Pty {
     master: Rc<AsyncFd<File>>,
     input: mpsc::Sender<Vec<u8>>,
-    reader: JoinHandle<()>,
-    writer: JoinHandle<()>,
+    // Dropping the PTY aborts its I/O and any agent connection, even if a
+    // descendant kept a copy of the socket open.
+    tasks: JoinSet<()>,
 }
 
 impl Pty {
     pub fn spawn(
         id: u32,
-        socket: &Path,
+        integration: Integration<'_>,
         cwd: &Path,
         argv: &[String],
         on_output: impl Fn(&[u8]) + 'static,
@@ -63,10 +69,21 @@ impl Pty {
             }
             None => Command::new(env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into())),
         };
+        cmd.env_remove("MW_AGENT_FD");
+        let agent = match integration {
+            Integration::Control(path) => {
+                cmd.env("MW_SOCKET", path);
+                None
+            }
+            Integration::Agent(stream) => {
+                cmd.env_remove("MW_SOCKET")
+                    .env("MW_AGENT_FD", stream.as_raw_fd().to_string());
+                Some(stream)
+            }
+        };
         cmd.current_dir(cwd)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
-            .env("MW_SOCKET", socket)
             .env("MW_BOX_ID", id.to_string())
             .env("MW_PROTOCOL", "1")
             .stdin(pair.slave.try_clone()?)
@@ -76,7 +93,14 @@ impl Pty {
         // The child has the slave on stdin by this point. Only async-signal-safe
         // syscalls are allowed between fork and exec.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                // Clear close-on-exec only in this child. The closure owns
+                // the socket through fork; the server's other FDs stay private.
+                if let Some(stream) = &agent
+                    && libc::fcntl(stream.as_raw_fd(), libc::F_SETFD, 0) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -84,10 +108,11 @@ impl Pty {
             });
         }
         let child = cmd.spawn().context("launch box command")?;
-        let reader = task::spawn_local(read_output(master.clone(), child, on_output, on_exit));
+        let mut tasks = JoinSet::new();
+        tasks.spawn_local(read_output(master.clone(), child, on_output, on_exit));
         let (input, mut rx) = mpsc::channel::<Vec<u8>>(64);
         let fd = master.clone();
-        let writer = task::spawn_local(async move {
+        tasks.spawn_local(async move {
             while let Some(bytes) = rx.recv().await {
                 let mut rest = &bytes[..];
                 while !rest.is_empty() {
@@ -104,9 +129,12 @@ impl Pty {
         Ok(Self {
             master,
             input,
-            reader,
-            writer,
+            tasks,
         })
+    }
+
+    pub fn run_agent_channel(&mut self, task: impl Future<Output = ()> + 'static) {
+        self.tasks.spawn_local(task);
     }
 
     pub fn send(&self, data: Vec<u8>) -> Result<()> {
@@ -126,13 +154,6 @@ impl Pty {
             return Err(io::Error::last_os_error().into());
         }
         Ok(())
-    }
-}
-
-impl Drop for Pty {
-    fn drop(&mut self) {
-        self.reader.abort();
-        self.writer.abort();
     }
 }
 

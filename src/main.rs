@@ -37,6 +37,9 @@ enum Command {
         window: String,
         #[arg(long)]
         name: Option<String>,
+        /// Give the command a dedicated, box-bound JSON socket via MW_AGENT_FD.
+        #[arg(long, requires = "argv")]
+        agent: bool,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -98,11 +101,13 @@ async fn main() -> Result<()> {
             session,
             window,
             name,
+            agent,
             argv,
         } => Request::New {
             session,
             window,
             name,
+            agent,
             argv,
             cwd: Some(env::current_dir()?),
         },

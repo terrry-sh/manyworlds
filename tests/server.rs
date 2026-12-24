@@ -154,3 +154,50 @@ fn only_the_current_question_can_receive_a_reply() {
     assert_eq!(read(&mut watch)["boxes"][0]["status"], "working");
     assert!(!server.cli(&["capture", "1"]).contains("yes"));
 }
+
+#[test]
+fn agent_channel_is_box_bound_and_reusable_without_terminal_io() {
+    let server = Server::start();
+    server.cli(&["new", "--", "cat"]);
+    let script = r#"
+        set -eu
+        fd=$MW_AGENT_FD
+        test -z "${MW_SOCKET+x}"
+        exchange() {
+            printf '%s\n' "$1" >&"$fd"
+            IFS= read -r -u "$fd" response
+            [[ $response == *"$2"* ]]
+        }
+        exchange '{"v":1,"op":"close","id":1}' '"error"'
+        exchange '{"v":1,"op":"status","id":1,"status":"failed"}' '"error"'
+        exchange '{"v":1,"op":"list"}' '"error"'
+        exchange '{"v":1,"op":"status","status":"working"}' '"ok":true'
+        exchange '{"v":1,"op":"ask","question":"First?"}' '"text":"alpha"'
+        exchange '{"v":1,"op":"ask","question":"Second?"}' '"text":"beta"'
+        exchange '{"v":1,"op":"status","status":"done"}' '"ok":true'
+    "#;
+    server.cli(&["new", "--agent", "--", "bash", "-c", script]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    for (question, answer) in [("First?", "alpha"), ("Second?", "beta")] {
+        loop {
+            let snapshot = read(&mut watch);
+            assert_eq!(snapshot["boxes"][0]["status"], "idle");
+            let agent = &snapshot["boxes"][1];
+            assert_eq!(agent["running"], true, "{snapshot}");
+            if agent["message"] == question {
+                assert_eq!(agent["status"], "waiting");
+                server.cli(&["answer", "2", &agent["token"].to_string(), answer]);
+                break;
+            }
+        }
+    }
+    loop {
+        let snapshot = read(&mut watch);
+        let agent = &snapshot["boxes"][1];
+        if agent["running"] == false {
+            assert_eq!(agent["status"], "done", "{snapshot}");
+            break;
+        }
+    }
+    assert!(server.cli(&["capture", "2"]).trim().is_empty());
+}

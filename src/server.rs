@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     protocol::{Request, Status, frame},
-    pty::{self, Pty},
+    pty::{self, Integration, Pty},
 };
 
 struct Question {
@@ -133,9 +133,23 @@ fn validate(s: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
-fn request(state: &Shared, line: &[u8]) -> Result<Reply> {
-    let data: Value = serde_json::from_slice(line)?;
+#[derive(Clone, Copy)]
+enum Peer {
+    Control,
+    Agent(u32),
+}
+
+fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
+    let mut data: Value = serde_json::from_slice(line)?;
     ensure!(data["v"] == 1, "expected protocol v1");
+    if let Peer::Agent(id) = peer {
+        ensure!(
+            matches!(data["op"].as_str(), Some("status" | "ask")),
+            "agent channel accepts only status and ask"
+        );
+        ensure!(data.get("id").is_none(), "agent channel has a fixed box");
+        data["id"] = id.into();
+    }
     let mut server = state.borrow_mut();
     let mut result = json!({"ok": true});
     match serde_json::from_value(data)? {
@@ -147,6 +161,7 @@ fn request(state: &Shared, line: &[u8]) -> Result<Reply> {
             name,
             cwd,
             argv,
+            agent,
         } => {
             let id = server.next_id;
             let name = name.unwrap_or_else(|| format!("Box {id}"));
@@ -165,11 +180,19 @@ fn request(state: &Shared, line: &[u8]) -> Result<Reply> {
             terminal.set_default_bg_color(Some(RgbColor::parse("#10141c")?))?;
             terminal.set_default_fg_color(Some(RgbColor::parse("#dce4ef")?))?;
             terminal.set_color_scheme(Some(ColorScheme::Dark));
+            let (integration, channel) = if agent {
+                ensure!(!argv.is_empty(), "agent mode requires an explicit command");
+                let (host, child) = std::os::unix::net::UnixStream::pair()?;
+                host.set_nonblocking(true)?;
+                (Integration::Agent(child), Some(UnixStream::from_std(host)?))
+            } else {
+                (Integration::Control(&server.socket), None)
+            };
             let reader = Rc::downgrade(state);
             let exit = reader.clone();
-            let pty = Pty::spawn(
+            let mut pty = Pty::spawn(
                 id,
-                &server.socket,
+                integration,
                 &cwd,
                 &argv,
                 move |bytes| {
@@ -192,6 +215,12 @@ fn request(state: &Shared, line: &[u8]) -> Result<Reply> {
                     }
                 },
             )?;
+            if let Some(channel) = channel {
+                let state = state.clone();
+                pty.run_agent_channel(async move {
+                    let _ = client(channel, state, Peer::Agent(id)).await;
+                });
+            }
             server.boxes.insert(
                 id,
                 TerminalBox {
@@ -291,7 +320,7 @@ fn request(state: &Shared, line: &[u8]) -> Result<Reply> {
     Ok(Reply::Once(result))
 }
 
-async fn client(stream: UnixStream, state: Shared) -> Result<()> {
+async fn client(stream: UnixStream, state: Shared, peer: Peer) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let mut line = Vec::new();
@@ -307,7 +336,7 @@ async fn client(stream: UnixStream, state: Shared) -> Result<()> {
                 .await?;
             return Ok(());
         }
-        let response = request(&state, &line)
+        let response = request(&state, peer, &line)
             .unwrap_or_else(|e| Reply::Once(json!({"error": format!("{e:#}")})));
         match response {
             Reply::Once(value) => write.write_all(&frame(value)).await?,
@@ -323,7 +352,9 @@ async fn client(stream: UnixStream, state: Shared) -> Result<()> {
                     }
                 };
                 write.write_all(&frame(result)).await?;
-                return Ok(());
+                if matches!(peer, Peer::Control) {
+                    return Ok(());
+                }
             }
             Reply::Watch(mut changes) => loop {
                 changes.borrow_and_update();
@@ -393,7 +424,7 @@ pub async fn serve(socket: PathBuf) -> Result<()> {
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
                 if stream.peer_cred()?.uid() == nix::unistd::Uid::effective().as_raw() {
-                    spawn_local(client(stream, state.clone()));
+                    spawn_local(client(stream, state.clone(), Peer::Control));
                 }
             }
         }

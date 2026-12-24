@@ -65,9 +65,15 @@ multiple clients the last resize determines the shared box dimensions.
 
 ## Coding agents
 
-Launch an agent with `mw new --name Agent -- your-agent`. Programs inside a
-box inherit `MW_SOCKET`, `MW_BOX_ID`, and `MW_PROTOCOL`. They can use the
-[v1 socket protocol](docs/protocol.md) directly or call the CLI on `PATH`:
+For a native integration, launch `mw new --agent -- your-agent`. The agent
+gets a connected Unix socket in `MW_AGENT_FD`. Send `status` and `ask` as
+newline-delimited JSON on that socket. The server knows which box owns it.
+No terminal output, keystrokes or CLI subprocesses carry the conversation.
+See the [direct protocol and Python example](docs/protocol.md#direct-agent-channel).
+
+For ordinary shells and scripts, `mw new` still exports `MW_SOCKET`,
+`MW_BOX_ID`, and `MW_PROTOCOL`. These programs can use the full
+[v1 control socket](docs/protocol.md) or call the CLI on `PATH`:
 
 ```sh
 mw status working 'Checking the project'
@@ -80,6 +86,9 @@ mw status done 'Tests complete'
 `mw list` shows the pending token. The reply goes to the requesting agent,
 separately from terminal input. A program that just wants attention can use
 `mw status waiting 'Review the diff in this box'` and continue using its TUI.
+
+See [design decisions](docs/design.md) for the boundaries between agent
+messages, terminal streams, and the desktop client.
 
 ## Development
 

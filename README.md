@@ -2,13 +2,16 @@
 
 A Linux terminal multiplexer for shells and coding agents. One Rust executable,
 `mw`, runs the server and provides the CLI. `manyworlds` is a Qt 6 desktop
-client. Both use **libghostty-vt** for terminal state.
+client built with **Qt Quick and QML**. Both use **libghostty-vt** for
+terminal state.
 
 A **session** groups named **windows**. Each window displays one or more
 resizable **boxes** side by side. Each box runs a command or shell on its own
 pseudoterminal. The server owns the processes, screen, and scrollback. Quit
 the GUI and reconnect later, even from another GUI on the same account.
 Stopping the server ends the sessions; state is in memory.
+
+![Manyworlds on Linux with a shell and a test agent awaiting an inline reply](docs/desktop.png)
 
 ## Build on Linux
 
@@ -17,7 +20,10 @@ pkg-config, curl, and Qt 6.2+ development files. For example, on Debian with
 Rust and Zig already on `PATH`:
 
 ```sh
-sudo apt install build-essential cmake pkg-config curl libssl-dev qt6-base-dev fonts-dejavu-core
+sudo apt install build-essential cmake pkg-config curl libssl-dev fonts-dejavu-core \
+    qt6-base-dev qt6-declarative-dev qml6-module-qtqml qml6-module-qtqml-workerscript \
+    qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+    qml6-module-qtquick-templates qml6-module-qtquick-window
 sh scripts/build-linux.sh
 export PATH="$PWD/target/release:$PWD/build:$PATH"
 mw serve
@@ -60,6 +66,7 @@ multiple clients the last resize determines the shared box dimensions.
 | Ctrl+Shift+N | New session |
 | Ctrl+Shift+T | New window |
 | Ctrl+Shift+D | New box in this window |
+| Ctrl+Shift+B | Toggle the sidebar |
 | Ctrl+Shift+C / V | Copy selection / paste |
 | Mouse wheel | Scroll terminal history |
 
@@ -86,6 +93,10 @@ mw status done 'Tests complete'
 `mw list` shows the pending token. The reply goes to the requesting agent,
 separately from terminal input. A program that just wants attention can use
 `mw status waiting 'Review the diff in this box'` and continue using its TUI.
+
+The **Needs attention** section of the sidebar shows waiting boxes across
+all sessions. Select a question to jump to its reply field, or a waiting
+status to focus that terminal.
 
 See [design decisions](docs/design.md) for the boundaries between agent
 messages, terminal streams, and the desktop client.

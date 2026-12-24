@@ -1,16 +1,23 @@
 #include "terminal.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QClipboard>
 #include <QFontDatabase>
 #include <QKeyEvent>
-#include <QMessageBox>
 #include <QPainter>
+#include <QQuickWindow>
+#include <QSGSimpleRectNode>
+#include <QSGSimpleTextureNode>
 
 namespace {
 constexpr int pad = 10;
 
 QColor color(GhosttyColorRgb c) { return QColor(c.r, c.g, c.b); }
+
+class RowNode : public QSGSimpleTextureNode {
+public:
+    qint64 key = 0;
+};
 
 GhosttyKey keyFor(int key) {
     if (key >= Qt::Key_A && key <= Qt::Key_Z) return GhosttyKey(GHOSTTY_KEY_A + key - Qt::Key_A);
@@ -44,18 +51,18 @@ GhosttyKey keyFor(int key) {
 }
 }
 
-Terminal::Terminal(int id, Connection &commands, QWidget *parent)
-    : QWidget(parent), id(id), commands(commands) {
-    setFocusPolicy(Qt::StrongFocus);
-    setAttribute(Qt::WA_InputMethodEnabled);
+Terminal::Terminal(QQuickItem *parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents);
+    setFlag(ItemAcceptsInputMethod);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+    setClip(true);
     setCursor(Qt::IBeamCursor);
-    QFont face = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    face.setStyleHint(QFont::Monospace);
-    face.setPixelSize(15);
-    setFont(face);
-    cellWidth = fontMetrics().horizontalAdvance('M');
-    cellHeight = fontMetrics().height() + 2;
-    setMinimumSize(140, 90);
+    font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setStyleHint(QFont::Monospace);
+    font.setPixelSize(15);
+    QFontMetrics metrics(font);
+    cellWidth = metrics.horizontalAdvance('M');
+    cellHeight = metrics.height() + 2;
     if (ghostty_render_state_new(nullptr, &render) != GHOSTTY_SUCCESS ||
         ghostty_render_state_row_iterator_new(nullptr, &rows) != GHOSTTY_SUCCESS ||
         ghostty_render_state_row_cells_new(nullptr, &cells) != GHOSTTY_SUCCESS ||
@@ -64,18 +71,26 @@ Terminal::Terminal(int id, Connection &commands, QWidget *parent)
 
     fitTimer.setSingleShot(true);
     connect(&fitTimer, &QTimer::timeout, this, [this] {
-        if (!live || !vt || !isVisible()) return;
-        this->commands.send({{"op", "resize"}, {"id", this->id},
-                             {"cols", qBound(2, (width() - pad * 2) / cellWidth, 500)},
-                             {"rows", qBound(1, (height() - pad * 2) / cellHeight, 300)}});
+        if (!live || !vt || !error.isEmpty() || !isVisible() || width() < 1 || height() < 1) return;
+        Q_EMIT command({{"op", "resize"}, {"id", id},
+                        {"cols", qBound(2, int(width() - pad * 2) / cellWidth, 500)},
+                        {"rows", qBound(1, int(height() - pad * 2) / cellHeight, 300)}});
+    });
+    connect(this, &QQuickItem::visibleChanged, this, [this] {
+        if (isVisible()) {
+            fitTimer.start(40);
+            redraw();
+        }
     });
     stream.received = [this](auto message) { receive(message); };
     stream.online = [this](bool online) {
-        if (!online) {
-            error = "Reconnecting…";
-            update();
-        }
+        if (!online) setNotice("Reconnecting…");
     };
+}
+
+void Terminal::attach(int boxId) {
+    if (id || !boxId) return;
+    id = boxId;
     stream.start({{"op", "attach"}, {"id", id}});
 }
 
@@ -88,9 +103,20 @@ Terminal::~Terminal() {
 }
 
 void Terminal::setLive(bool running) {
-    if (running && !live) fitTimer.start(40);
+    if (running == live) return;
+    if (running) fitTimer.start(40);
     live = running;
-    update();
+    Q_EMIT liveChanged();
+}
+
+void Terminal::setNotice(const QString &message) {
+    error = message;
+    Q_EMIT noticeChanged();
+}
+
+void Terminal::redraw() {
+    full = true;
+    polish();
 }
 
 void Terminal::receive(const QJsonObject &message) {
@@ -105,11 +131,12 @@ void Terminal::receive(const QJsonObject &message) {
             ghostty_snapshot_decoder_free(decoder);
         }
         if (!next) {
-            error = "Could not restore the libghostty snapshot";
+            setNotice("Could not restore the libghostty snapshot");
         } else {
             if (vt) ghostty_terminal_free(vt);
             vt = next;
-            error.clear();
+            setNotice({});
+            full = true;
             anchor = -1;
             fitTimer.start(40);
         }
@@ -119,84 +146,144 @@ void Terminal::receive(const QJsonObject &message) {
         anchor = -1;
         ghostty_terminal_resize(vt, message["cols"].toInt(), message["rows"].toInt(), 0, 0);
     } else if (message.contains("error")) {
-        error = message["error"].toString();
+        setNotice(message["error"].toString());
     }
-    update();
+    if (isVisible()) polish();
 }
 
-void Terminal::paintEvent(QPaintEvent *) {
-    QPainter painter(this);
-    if (!vt || !error.isEmpty() || ghostty_render_state_update(render, vt) != GHOSTTY_SUCCESS) {
-        painter.fillRect(rect(), QColor("#11151c"));
-        painter.setPen(QColor("#b3bdca"));
-        painter.drawText(rect(), Qt::AlignCenter, error.isEmpty() ? "Connecting…" : error);
-        return;
-    }
+// Coalesce PTY reads into one frame. Ghostty and input stay on the GUI
+// thread; the scene graph sees only completed row images during sync.
+void Terminal::updatePolish() {
+    if (!vt || !window() || !error.isEmpty()) return;
+    if (ghostty_render_state_update(render, vt) != GHOSTTY_SUCCESS) return;
+    uint16_t cols = 0, count = 0;
+    GhosttyRenderStateDirty dirty{};
+    ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
+    ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_ROWS, &count);
+    ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
     GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
     ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
     ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows);
-    const auto base = color(colors.background);
-    painter.fillRect(rect(), base);
-    screen.clear();
+    const qreal scale = window()->effectiveDevicePixelRatio();
+    full |= dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || columns != cols || lines.size() != count ||
+            scaleFactor != scale || background != color(colors.background);
+    scaleFactor = scale;
+    background = color(colors.background);
+    columns = cols;
+    screen.resize(cols * count);
+    lines.resize(count);
     int y = 0;
     while (ghostty_render_state_row_iterator_next(rows)) {
-        ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells);
-        int x = 0;
-        while (ghostty_render_state_row_cells_next(cells)) {
-            GhosttyStyle style{};
-            GhosttyColorRgb fg = colors.foreground, bg = colors.background;
-            ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
-            ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fg);
-            ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &bg);
-            QColor ink = color(fg), paper = color(bg);
-            if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) std::swap(ink, paper);
-            if (style.flags & GHOSTTY_STYLE_FLAG_FAINT) ink.setAlpha(150);
-            if (anchor >= 0 && screen.size() >= qMin(anchor, end) && screen.size() <= qMax(anchor, end))
-                paper = QColor("#34517d");
-            QRect cell(pad + x * cellWidth, pad + y * cellHeight, cellWidth, cellHeight);
-            if (paper != base) painter.fillRect(cell, paper);
-            uint8_t utf8[256];
-            GhosttyBuffer buf{utf8, sizeof(utf8), 0};
-            auto result = ghostty_render_state_row_cells_get(cells,
-                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf);
-            QString text;
-            if (result == GHOSTTY_SUCCESS && buf.len && !(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
-                text = QString::fromUtf8(reinterpret_cast<char *>(utf8), buf.len);
-                QFont face = font();
-                face.setBold(style.flags & GHOSTTY_STYLE_FLAG_BOLD);
-                face.setItalic(style.flags & GHOSTTY_STYLE_FLAG_ITALIC);
-                face.setUnderline(GHOSTTY_STYLE_UNDERLINE(style));
-                face.setStrikeOut(style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH);
-                painter.setFont(face);
-                painter.setPen(ink);
-                painter.drawText(cell.left(), cell.top() + fontMetrics().ascent() + 1, text);
-            }
-            screen.append(text.isEmpty() ? " " : text);
-            ++x;
-        }
-        columns = x;
+        bool changed = false;
+        ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &changed);
+        if (full || changed) drawRow(y, colors);
         ++y;
     }
-    if (live && cursor.visible && cursor.viewport_has_value) {
-        QRect caret(pad + cursor.viewport_x * cellWidth, pad + cursor.viewport_y * cellHeight,
-                    cellWidth, cellHeight);
-        QColor accent("#70dfc1");
-        if (!hasFocus() || cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) {
-            painter.setPen(accent);
-            painter.drawRect(caret.adjusted(0, 0, -1, -1));
-        } else {
-            if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_BAR) caret.setWidth(2);
-            else if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_UNDERLINE) caret.setTop(caret.bottom() - 1);
-            else accent.setAlpha(145);
-            painter.fillRect(caret, accent);
-        }
-    }
+    full = false;
     ghostty_render_state_clean(render);
+    QRect rect;
+    if (cursor.visible && cursor.viewport_has_value) {
+        rect = QRect(pad + cursor.viewport_x * cellWidth, pad + cursor.viewport_y * cellHeight,
+                     cellWidth, cellHeight);
+        if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_BAR) rect.setWidth(2);
+        if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_UNDERLINE) rect.setTop(rect.bottom() - 1);
+    }
+    bool hollow = cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+    if (cursorRect != rect || cursorHollow != hollow) {
+        cursorRect = rect;
+        cursorHollow = hollow;
+        Q_EMIT caretChanged();
+    }
+    update();
 }
 
-void Terminal::resizeEvent(QResizeEvent *) { fitTimer.start(40); }
+void Terminal::drawRow(int y, const GhosttyRenderStateColors &colors) {
+    const QSize pixels(qCeil(columns * cellWidth * scaleFactor), qCeil(cellHeight * scaleFactor));
+    auto &image = lines[y];
+    if (image.size() != pixels) image = QImage(pixels, QImage::Format_RGB32);
+    image.setDevicePixelRatio(scaleFactor);
+    image.fill(background);
+    QPainter painter(&image);
+    ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells);
+    int x = 0;
+    while (ghostty_render_state_row_cells_next(cells)) {
+        const int index = y * columns + x;
+        QRect cell(x++ * cellWidth, 0, cellWidth, cellHeight);
+        GhosttyStyle style{};
+        GhosttyColorRgb fg = colors.foreground, bg = colors.background;
+        ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+        ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fg);
+        ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &bg);
+        QColor ink = color(fg), paper = color(bg);
+        if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) std::swap(ink, paper);
+        if (style.flags & GHOSTTY_STYLE_FLAG_FAINT) ink.setAlpha(150);
+        if (anchor >= 0 && index >= qMin(anchor, end) && index <= qMax(anchor, end))
+            paper = QColor("#34517d");
+        if (paper != background) painter.fillRect(cell, paper);
+        uint8_t utf8[256];
+        GhosttyBuffer buf{utf8, sizeof(utf8), 0};
+        auto result = ghostty_render_state_row_cells_get(cells,
+            GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf);
+        if (result != GHOSTTY_SUCCESS || !buf.len || (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
+            screen[index] = " ";
+            continue;
+        }
+        const QString text = QString::fromUtf8(reinterpret_cast<char *>(utf8), buf.len);
+        screen[index] = text;
+        QFont face = font;
+        face.setBold(style.flags & GHOSTTY_STYLE_FLAG_BOLD);
+        face.setItalic(style.flags & GHOSTTY_STYLE_FLAG_ITALIC);
+        face.setUnderline(GHOSTTY_STYLE_UNDERLINE(style));
+        face.setStrikeOut(style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH);
+        painter.setFont(face);
+        painter.setPen(ink);
+        const QString key = QChar(ushort(style.flags)) + text;
+        auto *glyph = glyphs.object(key);
+        if (!glyph) {
+            glyph = new QStaticText(text);
+            glyph->setTextFormat(Qt::PlainText);
+            glyph->prepare({}, face);
+            glyphs.insert(key, glyph);
+        }
+        painter.drawStaticText(cell.left(), 1, *glyph);
+    }
+}
+
+QSGNode *Terminal::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
+    auto *root = static_cast<QSGSimpleRectNode *>(old);
+    if (!root) root = new QSGSimpleRectNode;
+    root->setRect(boundingRect());
+    root->setColor(background.isValid() ? background : QColor("#10141c"));
+    while (root->childCount() > lines.size()) delete root->lastChild();
+    auto *node = static_cast<RowNode *>(root->firstChild());
+    int y = pad;
+    for (const auto &image : std::as_const(lines)) {
+        if (!node) {
+            node = new RowNode;
+            node->setOwnsTexture(true);
+        }
+        if (node->key != image.cacheKey()) {
+            node->setTexture(window()->createTextureFromImage(image));
+            node->setRect(pad, y, columns * cellWidth, cellHeight);
+            node->key = image.cacheKey();
+        }
+        // The software scene graph reads the texture immediately on insertion.
+        if (!node->parent()) root->appendChildNode(node);
+        node = static_cast<RowNode *>(node->nextSibling());
+        y += cellHeight;
+    }
+    return root;
+}
+
+void Terminal::geometryChange(const QRectF &next, const QRectF &previous) {
+    QQuickItem::geometryChange(next, previous);
+    if (next.size() != previous.size()) {
+        fitTimer.start(40);
+        update();
+    }
+}
 
 void Terminal::wheelEvent(QWheelEvent *event) {
     if (!vt) return;
@@ -205,7 +292,7 @@ void Terminal::wheelEvent(QWheelEvent *event) {
     scroll.value.delta = -event->angleDelta().y() / 30;
     ghostty_terminal_scroll_viewport(vt, scroll);
     anchor = -1;
-    update();
+    redraw();
 }
 
 int Terminal::position(QPoint point) const {
@@ -216,17 +303,18 @@ int Terminal::position(QPoint point) const {
 }
 
 void Terminal::mousePressEvent(QMouseEvent *event) {
+    forceActiveFocus(Qt::MouseFocusReason);
     anchor = -1;
     press = event->pos();
     if (event->button() == Qt::RightButton) paste();
-    update();
+    redraw();
 }
 
 void Terminal::mouseMoveEvent(QMouseEvent *event) {
     if (event->buttons() & Qt::LeftButton) {
         if (anchor < 0) anchor = position(press);
         end = position(event->pos());
-        update();
+        redraw();
     }
 }
 
@@ -240,30 +328,38 @@ void Terminal::copy() {
         }
         text += screen[i];
     }
-    QApplication::clipboard()->setText(text);
+    QGuiApplication::clipboard()->setText(text);
 }
 
 void Terminal::paste() {
     if (!vt || !live) return;
-    auto data = QApplication::clipboard()->text().toUtf8();
+    auto data = QGuiApplication::clipboard()->text().toUtf8();
     GhosttyTerminalModeConfig bracketed{GHOSTTY_MODE_BRACKETED_PASTE, false};
     ghostty_terminal_get(vt, GHOSTTY_TERMINAL_DATA_MODE, &bracketed);
     if (bracketed.value && !data.contains('\x1b')) data = "\x1b[200~" + data + "\x1b[201~";
-    else if (!ghostty_paste_is_safe(data.constData(), data.size()) &&
-             QMessageBox::question(this, "Paste", "Paste text containing control characters or newlines?")
-                 != QMessageBox::Yes) return;
+    else if (!ghostty_paste_is_safe(data.constData(), data.size())) {
+        pendingPaste = data;
+        Q_EMIT pasteRequested();
+        return;
+    }
     send(data);
+}
+
+void Terminal::confirmPaste(bool accepted) {
+    if (accepted) send(pendingPaste);
+    pendingPaste.clear();
 }
 
 void Terminal::send(const QByteArray &data) {
     if (!vt || !live || data.isEmpty() || !error.isEmpty()) return;
+    if (anchor >= 0) full = true;
     anchor = -1;
     ghostty_terminal_scroll_viewport(vt, {GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM, {}});
     for (qsizetype i = 0; i < data.size(); i += 32768) {
-        commands.send({{"op", "input"}, {"id", id},
-                       {"data", QString::fromLatin1(data.mid(i, 32768).toBase64())}});
+        Q_EMIT command({{"op", "input"}, {"id", id},
+                        {"data", QString::fromLatin1(data.mid(i, 32768).toBase64())}});
     }
-    update();
+    polish();
 }
 
 void Terminal::encode(QKeyEvent *event) {
@@ -296,7 +392,6 @@ void Terminal::encode(QKeyEvent *event) {
 void Terminal::inputMethodEvent(QInputMethodEvent *event) { send(event->commitString().toUtf8()); }
 
 bool Terminal::event(QEvent *event) {
-    if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut) update();
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         auto *key = static_cast<QKeyEvent *>(event);
         if (key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) &&
@@ -305,5 +400,5 @@ bool Terminal::event(QEvent *event) {
         } else encode(key);
         return true; // In particular, Tab belongs to the PTY.
     }
-    return QWidget::event(event);
+    return QQuickItem::event(event);
 }

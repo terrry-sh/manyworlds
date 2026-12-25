@@ -119,7 +119,7 @@ characters. IDs and tokens are scoped to one server lifetime.
 
 | `op` | Fields | Result in addition to `v` |
 | --- | --- | --- |
-| `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array, `agent` boolean (default false) | `ok:true`, numeric `id` |
+| `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array, `agent` boolean (default false), `split` object | `ok:true`, numeric `id` |
 | `files` | `session`, `window`, absolute `path`, optional `name` | `ok:true`, new browser or preview `id` |
 | `open_path` | browser `id`, `path` relative to the browser or absolute | `ok:true`, browser or linked preview `id` |
 | `read_box` | file box `id`, optional `filter` string and `hidden` boolean | listing or preview described below |
@@ -141,11 +141,31 @@ exit description. It remains readable until `close`.
 Example `list` or `watch` response:
 
 ```json
-{"v":1,"boxes":[{"id":7,"kind":"terminal","session":"Main","window":"Development","name":"Agent","cwd":"/project","running":true,"status":"waiting","message":"Which suite?","token":12}]}
+{"v":1,"boxes":[{"id":7,"kind":"terminal","session":"Main","window":"Development","name":"Agent","cwd":"/project","column":14,"tile":"","running":true,"status":"waiting","message":"Which suite?","token":12}]}
 ```
 
 The `token` field is `null` unless `ask` is pending. `watch` is a stream of
 current state, not a log; intermediate changes may be coalesced.
+
+### Layout
+
+Without `split`, `new` adds an independent column. To split a box, provide
+its ID in the same session and window and a direction (`left`, `right`,
+`up` or `down`). The new terminal occupies the requested side.
+
+```json
+{"v":1,"op":"new","session":"Main","window":"Development","cwd":"/project","split":{"target":7,"direction":"right"}}
+{"v":1,"ok":true,"id":8}
+```
+
+Group the current window's boxes by numeric `column`, in ascending order.
+Within each column, `tile` is the path from the root to a leaf: `l`/`r`
+for left/right and `t`/`b` for top/bottom. An unsplit root has path `""`.
+Splitting the right box above again, downward, yields `l`, `rt`, `rb`.
+At most 16 nested splits are allowed. Closing a leaf promotes its sibling
+subtree. Read the whole replacement list after changes; column numbers
+and paths can change while IDs stay stable. Divider ratios and zoom are
+client-local. A linked file preview gets a column just after its browser.
 
 ## File boxes
 

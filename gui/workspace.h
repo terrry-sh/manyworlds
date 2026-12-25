@@ -10,6 +10,7 @@ class Workspace : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QVariantList windows READ windows NOTIFY navigationChanged)
     Q_PROPERTY(QVariantList attention READ attention NOTIFY navigationChanged)
+    Q_PROPERTY(QVariantList tiles READ tiles NOTIFY tilesChanged)
     Q_PROPERTY(QString session READ session NOTIFY navigationChanged)
     Q_PROPERTY(QString windowName READ windowName NOTIFY navigationChanged)
     Q_PROPERTY(bool online READ online NOTIFY onlineChanged)
@@ -22,6 +23,7 @@ public:
 
     QVariantList windows() const { return groups; }
     QVariantList attention() const { return waiting; }
+    QVariantList tiles() const { return placements; }
     QString session() const { return current.first; }
     QString windowName() const { return current.second; }
     bool online() const { return watching && connected; }
@@ -29,10 +31,12 @@ public:
     Q_INVOKABLE void selectBox(int id);
     Q_INVOKABLE void create(QString session, QString window, QString cwd = {});
     Q_INVOKABLE void browse(QString cwd);
+    Q_INVOKABLE QString displayPath(const QString &path) const;
     Q_INVOKABLE void send(const QJsonObject &command);
 
 Q_SIGNALS:
     void navigationChanged();
+    void tilesChanged();
     void onlineChanged();
     void focusRequested(int id);
     void error(QString message);
@@ -47,5 +51,5 @@ private:
     QPair<QString, QString> current;
     QJsonArray all;
     QList<QJsonObject> visible;
-    QVariantList groups, waiting;
+    QVariantList groups, waiting, placements;
 };

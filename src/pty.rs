@@ -67,7 +67,16 @@ impl Pty {
                 cmd.args(args);
                 cmd
             }
-            None => Command::new(env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into())),
+            None => {
+                let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+                let mut cmd = Command::new(&shell);
+                // Finder launches the app with a minimal PATH. Load the user's
+                // login profile just as a new macOS terminal window would.
+                if cfg!(target_os = "macos") && (shell == "/bin/zsh" || shell == "/bin/bash") {
+                    cmd.arg("-l");
+                }
+                cmd
+            }
         };
         cmd.env_remove("MW_AGENT_FD");
         let agent = match integration {

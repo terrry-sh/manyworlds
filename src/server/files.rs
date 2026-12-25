@@ -11,7 +11,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
-use super::{Content, Reply, Shared, WorkspaceBox, validate_labels};
+use super::{Content, Reply, Shared, Tile, WorkspaceBox, validate_labels};
 
 const MAX_ENTRIES: usize = 2000;
 const TEXT_LIMIT: usize = 128 * 1024;
@@ -64,7 +64,9 @@ pub(super) async fn create(
         )
     };
     let mut server = state.borrow_mut();
+    let tile = Tile::column(server.next_id);
     let id = server.insert(WorkspaceBox {
+        tile,
         session,
         window,
         name,
@@ -95,7 +97,10 @@ pub(super) async fn open(state: &Shared, id: u32, path: PathBuf) -> Result<Reply
     } else {
         // Each browser reuses its own adjacent preview. Both boxes can be
         // closed independently, and opening another file never starts a PTY.
+        let mut tile = Tile::column(id);
+        tile.column += 1; // reserve the slot immediately after the browser
         let preview = WorkspaceBox {
+            tile,
             session: browser.session.clone(),
             window: browser.window.clone(),
             name: "Preview".into(),
@@ -108,7 +113,8 @@ pub(super) async fn open(state: &Shared, id: u32, path: PathBuf) -> Result<Reply
         if let Some((&target, item)) = server.boxes.iter_mut().find(|(_, b)| {
             matches!(b.content, Content::Preview { source: Some(owner), .. } if owner == id)
         }) {
-            *item = preview;
+            item.cwd = preview.cwd;
+            item.content = preview.content;
             target
         } else {
             server.insert(preview)

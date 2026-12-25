@@ -21,6 +21,64 @@ struct Server {
 }
 
 #[test]
+fn splits_survive_reconnect_and_promote_the_remaining_subtree() {
+    let server = Server::start();
+    server.cli(&["new", "--", "cat"]);
+    let mut split = json!({"op":"new","session":"Main","window":"Other",
+                           "split":{"target":1,"direction":"right"},"argv":["cat"]});
+    assert!(server.call(split.clone())["error"].is_string());
+    split["window"] = "Terminal".into();
+    split["argv"] = json!(["/nonexistent/mw-test"]);
+    assert!(server.call(split)["error"].is_string());
+    let initial = server.call(json!({"op":"list"}));
+    assert_eq!(initial["boxes"][0]["tile"], "");
+    assert_eq!(initial["boxes"].as_array().unwrap().len(), 1);
+
+    server.cli(&["new", "--right-of", "1", "--", "cat"]);
+    server.cli(&["new", "--below", "2", "--", "cat"]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    let boxes = &read(&mut watch)["boxes"];
+    assert_eq!(boxes[0]["tile"], "l");
+    assert_eq!(boxes[1]["tile"], "rt");
+    assert_eq!(boxes[2]["tile"], "rb");
+    assert_eq!(boxes[0]["column"], boxes[2]["column"]);
+    server.cli(&["close", "1"]);
+    let boxes = &read(&mut watch)["boxes"];
+    assert_eq!(boxes[0]["tile"], "t");
+    assert_eq!(boxes[1]["tile"], "b");
+    server.cli(&["close", "2"]);
+    assert_eq!(read(&mut watch)["boxes"][0]["tile"], "");
+    server.cli(&["new", "--left-of", "3", "--", "cat"]);
+    server.cli(&["new", "--above", "4", "--", "cat"]);
+    let boxes = &server.call(json!({"op":"list"}))["boxes"];
+    assert_eq!(boxes[0]["tile"], "r");
+    assert_eq!(boxes[1]["tile"], "lb");
+    assert_eq!(boxes[2]["tile"], "lt");
+}
+
+#[test]
+fn reopening_a_split_preview_never_overlaps_a_surviving_shell() {
+    let server = Server::start();
+    let folder = server.dir.path();
+    fs::write(folder.join("one"), "first").unwrap();
+    fs::write(folder.join("two"), "second").unwrap();
+    server.cli(&["files", folder.to_str().unwrap()]);
+    server.cli(&["open", "1", "one"]);
+    server.cli(&["new", "--below", "2", "--", "cat"]);
+    server.cli(&["open", "1", "two"]);
+    let boxes = &server.call(json!({"op":"list"}))["boxes"];
+    assert_eq!(boxes[1]["tile"], "t");
+    assert_eq!(boxes[2]["tile"], "b");
+    assert_eq!(boxes[1]["column"], boxes[2]["column"]);
+    server.cli(&["close", "2"]);
+    server.cli(&["open", "1", "one"]);
+    let after = &server.call(json!({"op":"list"}))["boxes"];
+    assert_eq!(after[1]["tile"], "");
+    assert_eq!(after[2]["column"], boxes[1]["column"]);
+    assert_ne!(after[1]["column"], after[2]["column"]);
+}
+
+#[test]
 fn file_boxes_keep_their_paths_and_reuse_a_preview_without_a_terminal() {
     let server = Server::start();
     let root = server.dir.path().join("project");

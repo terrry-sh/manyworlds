@@ -7,7 +7,7 @@ use std::{env, path::PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::{Parser, Subcommand};
-use protocol::{Request, Status};
+use protocol::{Direction, Request, Split, Status};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -40,6 +40,18 @@ enum Command {
         /// Give the command a dedicated, box-bound JSON socket via MW_AGENT_FD.
         #[arg(long, requires = "argv")]
         agent: bool,
+        /// Split an existing box in the same window to the right.
+        #[arg(long, group = "placement")]
+        right_of: Option<u32>,
+        /// Split an existing box in the same window to the left.
+        #[arg(long, group = "placement")]
+        left_of: Option<u32>,
+        /// Split an existing box in the same window downward.
+        #[arg(long, group = "placement")]
+        below: Option<u32>,
+        /// Split an existing box in the same window upward.
+        #[arg(long, group = "placement")]
+        above: Option<u32>,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -115,12 +127,24 @@ async fn main() -> Result<()> {
             window,
             name,
             agent,
+            right_of,
+            left_of,
+            below,
+            above,
             argv,
         } => Request::New {
             session,
             window,
             name,
             agent,
+            split: [
+                (right_of, Direction::Right),
+                (left_of, Direction::Left),
+                (below, Direction::Down),
+                (above, Direction::Up),
+            ]
+            .into_iter()
+            .find_map(|(id, direction)| id.map(|target| Split { target, direction })),
             argv,
             cwd: Some(env::current_dir()?),
         },

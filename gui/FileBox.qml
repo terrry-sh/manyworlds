@@ -97,7 +97,9 @@ FocusScope {
         } else if (ctrl && event.key === Qt.Key_F && browser) {
             filter.forceActiveFocus()
             filter.selectAll()
-        } else if (ctrl && event.key === Qt.Key_H && browser) root.toggleHidden()
+        } else if (ctrl && browser && (Theme.mac
+                   ? (event.modifiers & Qt.ShiftModifier) && (event.key === Qt.Key_Period || event.key === Qt.Key_Greater)
+                   : event.key === Qt.Key_H)) root.toggleHidden()
         else if (!location.activeFocus && !filter.activeFocus && event.key === Qt.Key_Y) root.copy()
         else return
         event.accepted = true

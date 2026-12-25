@@ -7,12 +7,13 @@ Button {
     property string symbol: ""
     property string hint: ""
     property bool primary: false
+    property bool compact: false
     readonly property color ink: primary ? "#0e302a" : symbol === "close" && hovered
                                  ? Theme.red : hovered ? Theme.ink : Theme.muted
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
-    horizontalPadding: text ? 11 : 5
-    verticalPadding: text ? 7 : 5
+    horizontalPadding: compact ? 4 : text ? 11 : 5
+    verticalPadding: compact ? 4 : text ? 7 : 5
     opacity: enabled ? 1 : 0.45
     Accessible.name: text || hint
     ToolTip.visible: hovered && hint !== ""
@@ -32,6 +33,8 @@ Button {
             anchors.centerIn: parent
             spacing: 7
             Icon {
+                implicitHeight: button.compact ? 14 : 18
+                implicitWidth: implicitHeight
                 visible: button.symbol !== ""
                 symbol: button.symbol
                 ink: button.ink

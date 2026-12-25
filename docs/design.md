@@ -1,6 +1,6 @@
 # Manyworlds design decisions
 
-Manyworlds is a Linux terminal multiplexer with a direct interface for coding
+Manyworlds is a Linux and macOS terminal multiplexer with a direct interface for coding
 agents. A shell and an agent should both work with no GUI attached. An agent
 should be able to ask a question even if its terminal is printing a build log,
 running an editor, or showing nothing.
@@ -9,8 +9,8 @@ running an editor, or showing nothing.
 
 | Owner | Responsibility |
 | --- | --- |
-| Rust server | Boxes, filesystem paths and reads, PTYs, authoritative libghostty state, question lifetime and replies |
-| Qt Quick / QML | Workspace layout, focus, window navigation, attention list and inline replies |
+| Rust server | Boxes, split structure, filesystem paths and reads, PTYs, authoritative libghostty state, question lifetime and replies |
+| Qt Quick / QML | Split geometry, focus, zoom, command palette, window navigation, attention list and inline replies |
 | Qt C++ | Socket connections, workspace model, terminal rendering, selection and input |
 | `mw` CLI | Start the server and operate the same boxes as the GUI |
 | Agent | Declare activity and ask questions over a connected, box-bound socket |
@@ -33,6 +33,16 @@ doesn't recreate a terminal or erase an in-progress reply. The sidebar uses
 the same workspace snapshot, so it can show questions from other windows
 without opening their terminal streams.
 
+The server sends the column and split path of each box. `Tiles.js` builds
+a tree from that snapshot and assigns rectangles to the existing delegates.
+Splitting, dragging a divider and zooming keep their streams attached.
+Each client chooses its own divider ratios. Closing a box promotes its
+sibling subtree; a failed process launch leaves the layout intact.
+
+On macOS the Qt client uses a unified title bar, compact sidebar and
+Command shortcuts. The app bundle starts a detached `mw serve` on demand.
+The CLI and desktop share the same socket and session lifetime.
+
 Each `Terminal` is a `QQuickItem`. On the GUI thread it decodes the initial
 snapshot, applies output to libghostty and coalesces updates once per frame.
 `QPainter` rasterizes dirty rows using cached text. During scene graph sync,
@@ -53,7 +63,7 @@ These are independent design directions, not additional v1 guarantees.
 | Reference | Useful idea | Manyworlds decision |
 | --- | --- | --- |
 | [rexweb: Linux service](https://github.com/rcarmo/rexweb/blob/main/SPEC.md) | Validate server identity and layout revision before acting on stale state. | Bind agent calls to their originating box now. Add a server instance ID for GUI reconnects before supporting remote hosts. Retain native Ghostty snapshots rather than replaying terminal history in a browser. |
-| [Nex: split geometry](https://github.com/huacnlee/nex/blob/main/crates/nex-core/src/layout.rs) | The server owns split structure and relative sizes. | Move the current flat Qt split into a revisioned window tree. Keep keyboard focus and temporary zoom local to each client. A move should preserve the box, PTY and pending question. |
+| [Nex: split geometry](https://github.com/huacnlee/nex/blob/main/crates/nex-core/src/layout.rs) | The server owns split structure and relative sizes. | Share the structure and let clients fit it to their own displays. A future move should preserve the box, PTY and pending question. |
 | [Rex Rune: activity list](https://github.com/shuv1337/rex-rune/blob/master/src/app/terminal_list.rs) | Find work by state across sessions. | The sidebar opens a pending question in its reply field; a plain `waiting` report just opens its box. |
 | [Rex Rune: terminal search](https://github.com/shuv1337/rex-rune/blob/master/src/terminal/search.rs) | Search scrollback with libghostty and highlight matches in the view. | Keep search, scroll position and selection local. Searching must not change the shared PTY or generate agent events. |
 | [rexweb: WebKit panes](https://github.com/acoyfellow/rexweb) | A preview can sit alongside the shell it belongs to. | Defer web embedding. The first non-terminal boxes are a folder browser and a read-only file preview. |

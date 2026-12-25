@@ -59,10 +59,17 @@ Terminal::Terminal(QQuickItem *parent) : QQuickItem(parent) {
     setCursor(Qt::IBeamCursor);
     font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     font.setStyleHint(QFont::Monospace);
+#ifdef Q_OS_MACOS
+    font.setPixelSize(13);
+    font.setStyleStrategy(QFont::NoSubpixelAntialias);
+    constexpr int lineGap = 1;
+#else
     font.setPixelSize(15);
+    constexpr int lineGap = 2;
+#endif
     QFontMetrics metrics(font);
     cellWidth = metrics.horizontalAdvance('M');
-    cellHeight = metrics.height() + 2;
+    cellHeight = metrics.height() + lineGap;
     if (ghostty_render_state_new(nullptr, &render) != GHOSTTY_SUCCESS ||
         ghostty_render_state_row_iterator_new(nullptr, &rows) != GHOSTTY_SUCCESS ||
         ghostty_render_state_row_cells_new(nullptr, &cells) != GHOSTTY_SUCCESS ||
@@ -369,9 +376,15 @@ void Terminal::encode(QKeyEvent *event) {
     const auto mods = event->modifiers();
     GhosttyMods flags = 0;
     if (mods & Qt::ShiftModifier) flags |= GHOSTTY_MODS_SHIFT;
-    if (mods & Qt::ControlModifier) flags |= GHOSTTY_MODS_CTRL;
     if (mods & Qt::AltModifier) flags |= GHOSTTY_MODS_ALT;
+#ifdef Q_OS_MACOS
+    // Qt maps Command to ControlModifier and physical Control to MetaModifier.
+    if (mods & Qt::MetaModifier) flags |= GHOSTTY_MODS_CTRL;
+    if (mods & Qt::ControlModifier) flags |= GHOSTTY_MODS_SUPER;
+#else
+    if (mods & Qt::ControlModifier) flags |= GHOSTTY_MODS_CTRL;
     if (mods & Qt::MetaModifier) flags |= GHOSTTY_MODS_SUPER;
+#endif
     ghostty_key_encoder_set_from_terminal(encoder, vt);
     ghostty_key_event_set_key(key, keyFor(event->key()));
     ghostty_key_event_set_mods(key, flags);
@@ -394,7 +407,12 @@ void Terminal::inputMethodEvent(QInputMethodEvent *event) { send(event->commitSt
 bool Terminal::event(QEvent *event) {
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         auto *key = static_cast<QKeyEvent *>(event);
-        if (key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) &&
+#ifdef Q_OS_MACOS
+        const auto clipboardMods = Qt::ControlModifier;
+#else
+        const auto clipboardMods = Qt::ControlModifier | Qt::ShiftModifier;
+#endif
+        if (key->modifiers() == clipboardMods &&
             (key->key() == Qt::Key_C || key->key() == Qt::Key_V)) {
             if (event->type() == QEvent::KeyPress) key->key() == Qt::Key_C ? copy() : paste();
         } else encode(key);

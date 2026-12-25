@@ -28,7 +28,7 @@ use tokio::{
 };
 
 use crate::{
-    protocol::{Request, Status, frame},
+    protocol::{Direction, Request, Status, frame},
     pty::{self, Integration, Pty},
 };
 
@@ -43,6 +43,25 @@ struct WorkspaceBox {
     name: String,
     cwd: PathBuf,
     content: Content,
+    tile: Tile,
+}
+
+// Independent columns retain the original side-by-side layout. Within a
+// column, each letter selects a child of a horizontal (l/r) or vertical
+// (t/b) split. Only leaves need storage; clients choose their own ratios.
+#[derive(Clone)]
+struct Tile {
+    column: u64,
+    path: String,
+}
+
+impl Tile {
+    fn column(id: u32) -> Self {
+        Self {
+            column: u64::from(id) * 2,
+            path: String::new(),
+        }
+    }
 }
 
 enum Content {
@@ -109,6 +128,31 @@ impl Server {
         id
     }
 
+    fn close(&mut self, id: u32) -> Result<()> {
+        let removed = self.boxes.remove(&id).context("unknown box")?;
+        let mut tile = removed.tile;
+        // A linked preview borrows the column beside its browser. Free that
+        // slot for the next preview even if other boxes survive in the column.
+        let column = match removed.content {
+            Content::Preview {
+                source: Some(_), ..
+            } => Tile::column(id).column,
+            _ => tile.column,
+        };
+        if tile.path.pop().is_some() {
+            // Promote the sibling subtree into the parent, keeping its splits.
+            for item in self.boxes.values_mut() {
+                if item.tile.column == tile.column {
+                    item.tile.column = column;
+                    if item.tile.path.starts_with(&tile.path) {
+                        item.tile.path.remove(tile.path.len());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn list(&self) -> Value {
         let boxes: Vec<_> = self
             .boxes
@@ -116,6 +160,7 @@ impl Server {
             .map(|(id, b)| {
                 let mut info = json!({
                     "id": id, "session": b.session, "window": b.window, "name": b.name,
+                    "column": b.tile.column, "tile": b.tile.path,
                     "cwd": b.cwd, "running": false, "status": "idle", "message": "", "token": null,
                 });
                 match &b.content {
@@ -221,11 +266,23 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             cwd,
             argv,
             agent,
+            split,
         } => {
             let mut server = state.borrow_mut();
             let id = server.next_id;
             let name = name.unwrap_or_else(|| format!("Box {id}"));
             validate_labels(&session, &window, &name)?;
+            if let Some(split) = &split {
+                let target = server
+                    .boxes
+                    .get(&split.target)
+                    .context("unknown split target")?;
+                ensure!(
+                    target.window == window && target.session == session,
+                    "split target is in another window"
+                );
+                ensure!(target.tile.path.len() < 16, "split depth limit reached");
+            }
             let cwd = cwd.unwrap_or(std::env::current_dir()?);
             ensure!(cwd.is_absolute(), "cwd must be absolute");
             let mut terminal = Terminal::new(TerminalOptions {
@@ -234,7 +291,12 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                 max_scrollback: 4_000_000,
             })?;
             terminal.set_continuation_max_bytes(1024 * 1024)?;
-            terminal.set_default_bg_color(Some(RgbColor::parse("#10141c")?))?;
+            let background = if cfg!(target_os = "macos") {
+                "#0e1115"
+            } else {
+                "#10141c"
+            };
+            terminal.set_default_bg_color(Some(RgbColor::parse(background)?))?;
             terminal.set_default_fg_color(Some(RgbColor::parse("#dce4ef")?))?;
             terminal.set_color_scheme(Some(ColorScheme::Dark));
             let (integration, channel) = if agent {
@@ -278,7 +340,24 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                     let _ = client(channel, state, Peer::Agent(id)).await;
                 });
             }
+            // Mutate the layout only after the child was successfully spawned.
+            let tile = if let Some(split) = split {
+                let target = &mut server.boxes.get_mut(&split.target).unwrap().tile;
+                let mut next = target.clone();
+                let (first, second) = match split.direction {
+                    Direction::Left => ('r', 'l'),
+                    Direction::Right => ('l', 'r'),
+                    Direction::Up => ('b', 't'),
+                    Direction::Down => ('t', 'b'),
+                };
+                target.path.push(first);
+                next.path.push(second);
+                next
+            } else {
+                Tile::column(id)
+            };
             server.insert(WorkspaceBox {
+                tile,
                 session,
                 window,
                 name,
@@ -295,11 +374,7 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             result["id"] = id.into();
         }
         Request::Close { id } => {
-            state
-                .borrow_mut()
-                .boxes
-                .remove(&id)
-                .context("unknown box")?;
+            state.borrow_mut().close(id)?;
         }
         Request::Capture { id } => {
             let mut server = state.borrow_mut();

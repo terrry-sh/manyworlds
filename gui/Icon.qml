@@ -18,6 +18,26 @@ Canvas {
         c.lineJoin = "round"
         c.beginPath()
         switch (symbol) {
+        case "downSplit":
+            c.roundedRect(2, 3, 16, 14, 2, 2)
+            c.moveTo(2, 10); c.lineTo(18, 10)
+            break
+        case "zoom":
+        case "restore":
+            if (symbol === "restore") {
+                c.moveTo(2, 12); c.lineTo(8, 12); c.lineTo(8, 18)
+                c.moveTo(12, 2); c.lineTo(12, 8); c.lineTo(18, 8)
+            } else {
+                c.moveTo(3, 11); c.lineTo(3, 17); c.lineTo(9, 17)
+                c.moveTo(11, 3); c.lineTo(17, 3); c.lineTo(17, 9)
+            }
+            c.moveTo(3, 17); c.lineTo(8, 12)
+            c.moveTo(12, 8); c.lineTo(17, 3)
+            break
+        case "computer":
+            c.roundedRect(3, 3, 14, 11, 1, 1)
+            c.moveTo(1, 16); c.lineTo(19, 16)
+            break
         case "folder":
             c.moveTo(2, 6); c.lineTo(2, 4); c.lineTo(8, 4); c.lineTo(10, 6)
             c.lineTo(18, 6); c.lineTo(18, 16); c.lineTo(2, 16); c.closePath()

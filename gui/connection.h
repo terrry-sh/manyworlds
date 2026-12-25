@@ -13,12 +13,14 @@ class Connection : public QObject {
     QTimer retry;
     QJsonObject subscription;
 
-    void open() {
-        const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::homePath() + "/.local/state");
-        socket.connectToServer(qEnvironmentVariable("MW_SOCKET", runtime + "/manyworlds/server.sock"));
-    }
+    void open() { socket.connectToServer(socketPath()); }
 
 public:
+    static QString socketPath() {
+        const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::homePath() + "/.local/state");
+        return qEnvironmentVariable("MW_SOCKET", runtime + "/manyworlds/server.sock");
+    }
+
     std::function<void(QJsonObject)> received;
     std::function<void(bool)> online;
 

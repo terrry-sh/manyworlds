@@ -1,5 +1,4 @@
 #include "workspace.h"
-#include <algorithm>
 
 namespace {
 using Group = QPair<QString, QString>;
@@ -85,6 +84,12 @@ void Workspace::browse(QString cwd) {
           {"path", cwd.isEmpty() ? QDir::currentPath() : cwd}});
 }
 
+QString Workspace::displayPath(const QString &path) const {
+    const auto home = QDir::homePath();
+    if (path == home || path.startsWith(home + '/')) return "~" + path.mid(home.size());
+    return path;
+}
+
 void Workspace::selectBox(int id) {
     pendingId = id;
     refresh();
@@ -108,17 +113,27 @@ void Workspace::refresh() {
     if (!byWindow.contains(current)) current = byWindow.isEmpty() ? Group{} : byWindow.firstKey();
     QString lastSession;
     for (auto it = byWindow.cbegin(); it != byWindow.cend(); ++it) {
+        const auto &first = it.value().first();
         nextGroups.append(QVariantMap{{"session", it.key().first}, {"name", it.key().second},
             {"firstInSession", it.key().first != lastSession},
+            {"cwd", displayPath(first["cwd"].toString())}, {"kind", first["kind"].toString()},
+            {"status", first["status"].toString()},
             {"id", idOf(it.value().first())}, {"count", it.value().size()},
             {"selected", it.key() == current}});
         lastSession = it.key().first;
     }
     auto next = byWindow.value(current);
-    std::sort(next.begin(), next.end(), [](const auto &a, const auto &b) {
-        return positionOf(a) < positionOf(b);
-    });
+    // Delegate identity follows the server's ID order, independent of placement.
     syncRows(next);
+    QVariantList tiles;
+    for (const auto &box : next) {
+        tiles.append(QVariantMap{{"id", idOf(box)}, {"path", box["tile"].toString()},
+            {"column", box["column"].toInteger(positionOf(box))}});
+    }
+    if (tiles != placements) {
+        placements = tiles;
+        Q_EMIT tilesChanged();
+    }
     if (groups != nextGroups || waiting != nextWaiting) {
         groups = nextGroups;
         waiting = nextWaiting;
@@ -133,13 +148,13 @@ void Workspace::syncRows(const QList<QJsonObject> &next) {
     int row = 0;
     while (row < visible.size() || row < next.size()) {
         if (row == next.size() ||
-            (row < visible.size() && positionOf(visible[row]) < positionOf(next[row]))) {
+            (row < visible.size() && idOf(visible[row]) < idOf(next[row]))) {
             beginRemoveRows({}, row, row);
             visible.removeAt(row);
             endRemoveRows();
             continue;
         }
-        if (row == visible.size() || positionOf(next[row]) < positionOf(visible[row])) {
+        if (row == visible.size() || idOf(next[row]) < idOf(visible[row])) {
             beginInsertRows({}, row, row);
             visible.insert(row, next[row]);
             endInsertRows();

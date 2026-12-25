@@ -7,7 +7,12 @@ FocusScope {
     id: box
     required property int boxId
     required property var info
+    required property bool canZoom
+    required property bool zoomed
+    signal splitRequested(string direction)
+    signal zoomRequested()
     readonly property bool fileBox: info.kind === "files" || info.kind === "preview"
+    readonly property bool selected: Theme.mac ? focus : activeFocus
     readonly property int token: info.token || 0
     readonly property color statusInk: Theme.statusColor(info.status)
     clip: true
@@ -25,45 +30,107 @@ FocusScope {
         if (!token && box.activeFocus) content.forceActiveFocus()
     }
 
+    Rectangle {
+        anchors.fill: parent
+        visible: Theme.mac
+        color: Theme.base
+        border.color: box.selected ? "#292e34" : "#191d22"
+        radius: 9
+    }
     ColumnLayout {
         anchors.fill: parent
+        anchors.margins: Theme.mac ? 1 : 0
+        anchors.bottomMargin: Theme.mac ? 7 : 0
         spacing: 0
         Rectangle {
+            id: header
             Layout.fillWidth: true
-            implicitHeight: 36
-            color: box.activeFocus ? Theme.surface : Theme.rail
-            TapHandler { onTapped: content.forceActiveFocus() }
+            implicitHeight: Theme.mac ? 30 : 36
+            color: Theme.mac ? "transparent" : box.activeFocus ? Theme.surface : Theme.rail
+            HoverHandler { id: hover }
+            MouseArea {
+                anchors.fill: parent
+                onPressed: content.forceActiveFocus()
+                onDoubleClicked: box.zoomRequested()
+                onPositionChanged: if (pressed && Theme.mac) box.Window.window.startSystemMove()
+            }
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 11
                 anchors.rightMargin: 4
-                spacing: 7
+                spacing: Theme.mac ? 3 : 5
                 Icon {
                     symbol: box.fileBox ? (box.info.kind === "files" ? "folder" : "file") : "terminal"
-                    ink: box.activeFocus ? Theme.mint : Theme.muted
+                    ink: box.selected ? (Theme.mac ? Theme.ink : Theme.mint) : Theme.muted
+                    implicitWidth: Theme.mac ? 15 : 18
+                    implicitHeight: implicitWidth
                 }
                 Text {
-                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.max(45, header.width - 180)
                     text: box.info.name
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: Theme.ink
-                    font.pixelSize: 13
+                    color: Theme.mac && !box.selected ? "#b7bbc1" : Theme.ink
+                    font.pixelSize: Theme.mac ? 12 : 13
                     font.weight: Font.DemiBold
                 }
-                Rectangle { visible: !box.fileBox; width: 6; height: 6; radius: 3; color: box.statusInk }
                 Text {
+                    Layout.fillWidth: true
+                    text: Theme.mac ? Workspace.displayPath(box.info.cwd) : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    font.pixelSize: 12
+                    color: Theme.muted
+                }
+                Rectangle {
+                    visible: !box.fileBox && (!Theme.mac || box.info.status !== "idle")
+                    width: 6; height: 6; radius: 3; color: box.statusInk
+                }
+                Text {
+                    visible: !Theme.mac && header.width > 330
                     text: box.fileBox ? "read only" : box.info.status
                     color: box.statusInk
                     font.pixelSize: 12
                 }
+                Row {
+                    visible: header.width > 265 && (box.selected || hover.hovered)
+                    ActionButton {
+                        symbol: "split"
+                        compact: true
+                        hint: Theme.mac ? "Split right  ⌘D" : "Split right  Ctrl+Shift+D"
+                        onClicked: box.splitRequested("right")
+                    }
+                    ActionButton {
+                        symbol: "downSplit"
+                        compact: true
+                        hint: Theme.mac ? "Split down  ⇧⌘D" : "Split down  Ctrl+Shift+S"
+                        onClicked: box.splitRequested("down")
+                    }
+                    ActionButton {
+                        visible: Theme.mac && header.width > 340
+                        symbol: "folder"
+                        compact: true
+                        hint: "Browse files here  ⇧⌘E"
+                        onClicked: Workspace.browse(box.info.cwd)
+                    }
+                }
                 ActionButton {
+                    visible: box.canZoom && (box.selected || hover.hovered)
+                    symbol: box.zoomed ? "restore" : "zoom"
+                    compact: true
+                    hint: box.zoomed ? "Restore layout" : "Zoom box"
+                    onClicked: box.zoomRequested()
+                }
+                ActionButton {
+                    visible: !Theme.mac || box.selected || hover.hovered
+                    compact: true
                     symbol: "close"
                     hint: box.fileBox ? "Close box" : "Close box and stop its process"
                     onClicked: Workspace.send({op: "close", id: box.boxId})
                 }
             }
             Rectangle {
+                visible: !Theme.mac
                 width: parent.width
                 height: 1
                 anchors.bottom: parent.bottom
@@ -132,6 +199,12 @@ FocusScope {
             focus: true
             sourceComponent: box.fileBox ? files : shell
         }
+    }
+    Rectangle {
+        anchors.fill: parent
+        visible: Theme.mac && !box.selected && !hover.hovered && !box.token
+        color: "#34000000"
+        radius: 9
     }
     Component {
         id: files

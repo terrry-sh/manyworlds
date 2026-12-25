@@ -13,6 +13,21 @@ pub enum Status {
     Failed,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Split {
+    pub target: u32,
+    pub direction: Direction,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -27,6 +42,7 @@ pub enum Request {
         argv: Vec<String>,
         #[serde(default)]
         agent: bool,
+        split: Option<Split>,
     },
     Files {
         session: String,

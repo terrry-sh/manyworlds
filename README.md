@@ -1,18 +1,35 @@
 # Manyworlds
 
-A Linux terminal multiplexer for shells and coding agents. One Rust executable,
-`mw`, runs the server and provides the CLI. `manyworlds` is a Qt 6 desktop
+A Linux and macOS terminal multiplexer for shells and coding agents. One Rust
+executable, `mw`, runs the server and provides the CLI. Manyworlds is a Qt 6 desktop
 client built with **Qt Quick and QML**. Both use **libghostty-vt** for
 terminal state.
 
 A **session** groups named **windows**. Each window displays one or more
-resizable **boxes** side by side. A box can be a terminal, a folder browser,
+resizable **boxes** in horizontal and vertical splits. A box can be a terminal, a folder browser,
 or a file preview. The server owns the open paths and each terminal's process,
-screen, and scrollback. Quit
-the GUI and reconnect later, even from another GUI on the same account.
+screen, scrollback and split placement. Quit the GUI and reconnect later,
+even from another GUI on the same account.
 Stopping the server ends the sessions; state is in memory.
 
-![Manyworlds on Linux with a shell and a test agent awaiting an inline reply](docs/desktop.png)
+![Manyworlds on macOS with a shell beside stacked build and test boxes](docs/macos.png)
+
+## Build on macOS
+
+Install the Xcode Command Line Tools and Rust 1.96+ with Cargo. Then:
+
+```sh
+brew install cmake qtdeclarative
+sh scripts/build-macos.sh
+export PATH="$PWD/target/release:$PATH"
+open build/macos/Manyworlds.app
+```
+
+The script uses Python 3 and Cargo's verified libghostty-vt XCFramework.
+The ad-hoc signed app includes `mw` and uses Homebrew Qt (6.9+ for the
+expanded title bar) at runtime. It starts a per-user server if needed.
+If you set `MW_SOCKET`, start the server on that socket yourself.
+Click **Start shell** or run `mw new` in a project directory.
 
 ## Build on Linux
 
@@ -38,18 +55,21 @@ builds Ghostty through the Rust bindings.
 
 ## Use
 
-Leave `mw serve` running. In another terminal with the same `PATH`:
+On Linux, leave `mw serve` running and launch `manyworlds` in another
+terminal with the same `PATH`. On either platform, try this layout:
 
 ```sh
-mw new --session Demo --window Development --name Shell
-mw new --session Demo --window Development --name Tests -- cargo test
+shell=$(mw new --name Shell)
+build=$(mw new --right-of "$shell" --name Build)
+mw new --below "$build" --name Tests -- cargo test
 mw list
-manyworlds
 ```
 
 `mw new` prints a box ID and starts in the caller's directory. The default
 command is the server's `$SHELL` or `/bin/sh`. After `--`, pass a program and
 its arguments directly. For shell syntax use `-- sh -c '…'`.
+Use `--left-of`, `--right-of`, `--above` or `--below` with a box ID in
+the same `--session` and `--window` (defaults: `Main` and `Terminal`).
 
 ```sh
 mw send 1 'git status' --enter
@@ -62,19 +82,31 @@ Commands that exit leave their final screen available until closed. Closing
 a live box stops its process. Closing the **app** just disconnects. With
 multiple clients the last resize determines the shared box dimensions.
 
-| Qt shortcut | Action |
-| --- | --- |
-| Ctrl+Shift+N | New session |
-| Ctrl+Shift+T | New window |
-| Ctrl+Shift+D | New box in this window |
-| Ctrl+Shift+E | Browse files in the focused box's directory |
-| Ctrl+Shift+B | Toggle the sidebar |
-| Ctrl+Shift+C / V | Copy selection / paste |
-| Mouse wheel | Scroll terminal history |
+![Manyworlds on Linux with a shell and a test agent awaiting an inline reply](docs/desktop.png)
+
+| macOS | Linux | Action |
+| --- | --- | --- |
+| ⌘N | Ctrl+Shift+N | New session |
+| ⌘T | Ctrl+Shift+T | New window |
+| ⌘D | Ctrl+Shift+D | Split right |
+| ⇧⌘D | Ctrl+Shift+S | Split down |
+| ⇧⌘ + arrow | Command palette | Split in the given direction |
+| ⌘Return | Command palette | Split to fit |
+| ⌥⌘ + arrow | Click a box | Move focus |
+| ⇧⌘Return | Ctrl+Shift+Return | Zoom or restore a box |
+| ⇧⌘P | Ctrl+Shift+P | Search commands and windows |
+| ⇧⌘E | Ctrl+Shift+E | Browse files in the focused box's directory |
+| ⌘/ | Ctrl+Shift+B | Toggle the sidebar |
+| ⌘C / ⌘V | Ctrl+Shift+C / V | Copy selection / paste |
+| Mouse wheel | Mouse wheel | Scroll terminal history |
+
+Drag a divider to resize boxes. Double-click a box header to zoom or
+restore it. Choose **Balance splits** in the command palette to reset sizes.
+Focus, zoom and divider positions are local to the client.
 
 ## Files and previews
 
-Click **Files** or press **Ctrl+Shift+E**. From a terminal this starts in
+Click the folder icon or press **⇧⌘E** (Linux: **Ctrl+Shift+E**). From a terminal this starts in
 its launch directory. From a browser, **New box** opens a shell in the
 folder you're viewing. You can also start without any terminals:
 
@@ -97,9 +129,9 @@ shell or PTY. Previews show text, formatted JSON, PNG/JPEG images or hex.
 | --- | --- |
 | ↑ / ↓ | Select an entry |
 | Backspace / ← | Go up one directory |
-| Ctrl+L | Enter a relative or absolute path |
-| / or Ctrl+F | Filter names; Esc clears the filter |
-| Ctrl+H | Toggle hidden entries |
+| ⌘L / Ctrl+L | Enter a relative or absolute path |
+| / or ⌘F / Ctrl+F | Filter names; Esc clears the filter |
+| ⇧⌘. / Ctrl+H | Toggle hidden entries |
 | Y | Copy the selected path from the list |
 | F5 | Refresh the browser or preview |
 | Esc in a linked preview | Return to its browser |
@@ -138,7 +170,7 @@ messages, terminal streams, and the desktop client.
 ## Development
 
 ```sh
-# When using the bundled build, reuse its static library:
+# Linux only: when using the bundled build, reuse its static library:
 export GHOSTTY_VT_LIB_DIR="$PWD/build/ghostty/lib"
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings

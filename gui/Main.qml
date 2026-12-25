@@ -2,16 +2,21 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Manyworlds 1.0
+import "Tiles.js" as Tiles
 
 ApplicationWindow {
     id: app
     visible: true
     title: "Manyworlds"
-    width: 1150
+    width: Theme.mac ? 1280 : 1150
     height: 750
     minimumWidth: 620
     minimumHeight: 380
-    color: Theme.base
+    color: Theme.mac ? Theme.rail : Theme.base
+    Component.onCompleted: {
+        if (Theme.mac && typeof topPadding !== "undefined") app.topPadding = 0
+    }
+    flags: Theme.mac ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
     font.pixelSize: 13
     palette.window: Theme.surface
     palette.windowText: Theme.ink
@@ -26,12 +31,37 @@ ApplicationWindow {
     function newBox() {
         Workspace.create(Workspace.session, Workspace.windowName, currentDirectory())
     }
-    function currentDirectory() {
+    function focusedBox() {
         for (let i = 0; i < boxes.count; ++i) {
             const box = boxes.itemAt(i)
-            if (box.activeFocus) return box.info.cwd
+            if (box && box.focus) return box
         }
-        return boxes.count ? boxes.itemAt(0).info.cwd : ""
+        return boxes.count ? boxes.itemAt(0) : null
+    }
+    function currentDirectory() {
+        const box = focusedBox()
+        return box ? box.info.cwd : ""
+    }
+    function split(box, direction) {
+        if (!box) return newBox()
+        if (direction === "auto") direction = box.width > box.height * 1.5 ? "right" : "down"
+        viewport.zoom = 0
+        Workspace.send({op: "new", session: Workspace.session, window: Workspace.windowName,
+                        cwd: box.info.cwd, split: {target: box.boxId, direction: direction}})
+    }
+    function moveFocus(direction) {
+        const box = focusedBox()
+        if (!box || boxes.count < 2) return
+        const plan = viewport.zoom ? Tiles.arrange(viewport.tree, viewport.contentWidth,
+                        viewport.contentHeight, 0, viewport.ratios) : viewport.plan
+        const next = Tiles.neighbor(plan.cells, box.boxId, direction, splits.width, splits.height)
+        if (viewport.zoom) viewport.zoom = next
+        Workspace.selectBox(next)
+    }
+    function toggleZoom(box) {
+        if (!box || boxes.count < 2) return
+        viewport.zoom = viewport.zoom === box.boxId ? 0 : box.boxId
+        box.forceActiveFocus()
     }
     function browse() {
         Workspace.browse(currentDirectory())
@@ -41,14 +71,57 @@ ApplicationWindow {
         name.clear()
         creation.open()
     }
-    Shortcut { sequence: "Ctrl+Shift+D"; enabled: Workspace.online; onActivated: app.newBox() }
-    Shortcut { sequence: "Ctrl+Shift+T"; enabled: Workspace.online; onActivated: app.newGroup(false) }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: Workspace.online; onActivated: app.newGroup(true) }
-    Shortcut { sequence: "Ctrl+Shift+B"; onActivated: sidebar.visible = !sidebar.visible }
-    Shortcut { sequence: "Ctrl+Shift+E"; enabled: Workspace.online; onActivated: app.browse() }
+    component SplitAction: Action {
+        required property string direction
+        enabled: Workspace.online
+        text: "Split " + (direction === "auto" ? "to fit" : direction)
+        onTriggered: app.split(app.focusedBox(), direction)
+    }
+    SplitAction { id: splitRight; direction: "right"; shortcut: Theme.mac ? "Ctrl+D" : "Ctrl+Shift+D" }
+    SplitAction { id: splitDown; direction: "down"; shortcut: Theme.mac ? "Ctrl+Shift+D" : "Ctrl+Shift+S" }
+    SplitAction { id: splitLeft; direction: "left"; shortcut: Theme.mac ? "Ctrl+Shift+Left" : "" }
+    SplitAction { id: splitUp; direction: "up"; shortcut: Theme.mac ? "Ctrl+Shift+Up" : "" }
+    SplitAction { id: bestFit; direction: "auto"; shortcut: Theme.mac ? "Ctrl+Return" : "" }
+    Action {
+        id: zoomBox
+        text: viewport.zoom ? "Restore layout" : "Zoom box"
+        shortcut: "Ctrl+Shift+Return"
+        enabled: boxes.count > 1
+        onTriggered: app.toggleZoom(app.focusedBox())
+    }
+    Action { id: balance; text: "Balance splits"; enabled: boxes.count > 1; onTriggered: viewport.ratios = ({}) }
+    Action {
+        id: addWindow
+        text: "New window"
+        shortcut: Theme.mac ? "Ctrl+T" : "Ctrl+Shift+T"
+        enabled: Workspace.online
+        onTriggered: app.newGroup(false)
+    }
+    Action {
+        id: addSession
+        text: "New session"
+        shortcut: Theme.mac ? "Ctrl+N" : "Ctrl+Shift+N"
+        enabled: Workspace.online
+        onTriggered: app.newGroup(true)
+    }
+    Action { id: toggleSidebar; text: "Toggle sidebar"; shortcut: Theme.mac ? "Ctrl+/" : "Ctrl+Shift+B"; onTriggered: sidebar.visible = !sidebar.visible }
+    Action { id: openFiles; text: "Browse files"; shortcut: "Ctrl+Shift+E"; enabled: Workspace.online; onTriggered: app.browse() }
+    Shortcut { sequence: "Ctrl+Shift+Right"; enabled: Theme.mac; onActivated: splitRight.trigger() }
+    Shortcut { sequence: "Ctrl+Shift+Down"; enabled: Theme.mac; onActivated: splitDown.trigger() }
+    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: Theme.mac; onActivated: app.moveFocus("left") }
+    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: Theme.mac; onActivated: app.moveFocus("right") }
+    Shortcut { sequence: "Ctrl+Alt+Up"; enabled: Theme.mac; onActivated: app.moveFocus("up") }
+    Shortcut { sequence: "Ctrl+Alt+Down"; enabled: Theme.mac; onActivated: app.moveFocus("down") }
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: Workspace.online; onActivated: commands.visible ? commands.close() : commands.open() }
+    CommandPalette {
+        id: commands
+        actions: [splitRight, splitDown, splitLeft, splitUp, bestFit, zoomBox, balance,
+                  openFiles, addWindow, addSession, toggleSidebar]
+    }
     Connections {
         target: Workspace
         function onFocusRequested(id) {
+            if (viewport.zoom !== id) viewport.zoom = 0
             for (let i = 0; i < boxes.count; ++i) {
                 const box = boxes.itemAt(i)
                 if (box && box.boxId === id) {
@@ -57,12 +130,20 @@ ApplicationWindow {
                 }
             }
         }
+        function onTilesChanged() {
+            if (!Workspace.tiles.some(t => t.id === viewport.zoom) || Workspace.tiles.length < 2)
+                viewport.zoom = 0
+            if (!Workspace.tiles.length) viewport.ratios = ({})
+        }
         function onError(message) {
             errorText.text = message
             hideError.restart()
         }
         function onOnlineChanged() {
-            if (!Workspace.online) creation.close()
+            if (!Workspace.online) {
+                creation.close()
+                commands.close()
+            }
         }
     }
     RowLayout {
@@ -72,20 +153,27 @@ ApplicationWindow {
             id: sidebar
             Layout.fillHeight: true
             onNewSession: app.newGroup(true)
+            onNewWindow: app.newGroup(false)
+            onBrowse: app.browse()
+            onShowCommands: commands.open()
+            onHideSidebar: sidebar.visible = false
         }
-        Rectangle { visible: sidebar.visible; width: 1; Layout.fillHeight: true; color: Theme.line }
+        Rectangle { visible: sidebar.visible && !Theme.mac; width: 1; Layout.fillHeight: true; color: Theme.line }
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.margins: Theme.mac ? 7 : 0
+            Layout.leftMargin: Theme.mac && !sidebar.visible ? 7 : 0
             spacing: 0
             RowLayout {
-                Layout.leftMargin: 12
+                visible: !Theme.mac || !sidebar.visible
+                Layout.leftMargin: Theme.mac ? 84 : 12
                 Layout.rightMargin: 14
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: Theme.mac ? 35 : 56
                 spacing: 8
                 ActionButton {
                     symbol: "sidebar"
-                    hint: "Toggle sidebar  ·  Ctrl+Shift+B"
+                    hint: Theme.mac ? "Show sidebar  ⌘/" : "Toggle sidebar  ·  Ctrl+Shift+B"
                     onClicked: sidebar.visible = !sidebar.visible
                 }
                 Text {
@@ -100,14 +188,14 @@ ApplicationWindow {
                 ActionButton {
                     text: viewport.width > 640 ? "New window" : ""
                     symbol: "window"
-                    hint: "New window  ·  Ctrl+Shift+T"
+                    hint: Theme.mac ? "New window  ⌘T" : "New window  ·  Ctrl+Shift+T"
                     enabled: Workspace.online
                     onClicked: app.newGroup(false)
                 }
                 ActionButton {
                     text: viewport.width > 540 ? "Files" : ""
                     symbol: "folder"
-                    hint: "Browse files  ·  Ctrl+Shift+E"
+                    hint: Theme.mac ? "Browse files  ⇧⌘E" : "Browse files  ·  Ctrl+Shift+E"
                     enabled: Workspace.online
                     onClicked: app.browse()
                 }
@@ -115,55 +203,65 @@ ApplicationWindow {
                     primary: true
                     text: "New box"
                     symbol: boxes.count ? "split" : "plus"
-                    hint: "New box  ·  Ctrl+Shift+D"
+                    hint: Theme.mac ? "New box  ⌘D" : "New box  ·  Ctrl+Shift+D"
                     enabled: Workspace.online
-                    onClicked: app.newBox()
+                    onClicked: splitRight.trigger()
                 }
             }
-            Rectangle { height: 1; Layout.fillWidth: true; color: Theme.line }
+            Rectangle { visible: !Theme.mac; height: 1; Layout.fillWidth: true; color: Theme.line }
             Flickable {
                 id: viewport
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                contentWidth: Math.max(width, boxes.count * 240)
-                contentHeight: height
+                property int zoom: 0
+                property var ratios: ({})
+                readonly property var tree: Tiles.tree(Workspace.tiles)
+                readonly property var plan: Tiles.arrange(tree, splits.width, splits.height, zoom, ratios)
+                contentWidth: Math.max(width, tree && !zoom ? tree.minW : 0)
+                contentHeight: Math.max(height, tree && !zoom ? tree.minH : 0)
                 interactive: false // Leave pointer drags and wheel events to terminals.
                 ScrollBar.horizontal: ScrollBar {
                     policy: viewport.contentWidth > viewport.width ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                 }
+                ScrollBar.vertical: ScrollBar {
+                    policy: viewport.contentHeight > viewport.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                }
                 onWidthChanged: Qt.callLater(revealFocus)
-                // SplitView assigns positions during polish, after model changes.
+                onHeightChanged: Qt.callLater(revealFocus)
                 function revealFocus() {
-                    if (contentWidth <= width) {
-                        contentX = 0
-                        return
-                    }
                     for (let i = 0; i < boxes.count; ++i) {
                         const box = boxes.itemAt(i)
                         if (!box || !box.activeFocus) continue
                         contentX = Math.max(0, Math.min(box.x, Math.max(contentX, box.x + box.width - width)))
+                        contentY = Math.max(0, Math.min(box.y, Math.max(contentY, box.y + box.height - height)))
                         return
                     }
                 }
-                SplitView {
+                Item {
                     id: splits
                     width: viewport.contentWidth
-                    height: viewport.height - (width > viewport.width ? 12 : 0)
-                    handle: Rectangle {
-                        implicitWidth: 6
-                        color: SplitHandle.hovered || SplitHandle.pressed ? Theme.mint : Theme.rail
-                    }
+                    height: viewport.contentHeight
                     Repeater {
                         id: boxes
                         model: Workspace
                         delegate: Box {
+                            id: tile
                             required property int index
-                            SplitView.minimumWidth: 210
-                            implicitWidth: Math.floor((splits.width + 6) / Math.max(1, boxes.count)) - 6
+                            readonly property rect cell: viewport.plan.cells[boxId] || Qt.rect(0, 0, 0, 0)
+                            x: cell.x
+                            y: cell.y
+                            width: cell.width
+                            height: cell.height
+                            visible: !viewport.zoom || viewport.zoom === boxId
+                            zoomed: viewport.zoom === boxId
+                            canZoom: boxes.count > 1
+                            onSplitRequested: direction => app.split(tile, direction)
+                            onZoomRequested: app.toggleZoom(tile)
                             focus: index === 0
                             onActiveFocusChanged: if (activeFocus) Qt.callLater(viewport.revealFocus)
                             onXChanged: if (activeFocus) Qt.callLater(viewport.revealFocus)
+                            onYChanged: if (activeFocus) Qt.callLater(viewport.revealFocus)
                             onWidthChanged: if (activeFocus) Qt.callLater(viewport.revealFocus)
                         }
                         onItemRemoved: Qt.callLater(restoreFocus)
@@ -174,6 +272,39 @@ ApplicationWindow {
                             for (let i = 0; i < count; ++i)
                                 if (itemAt(i).activeFocus) return
                             itemAt(0).forceActiveFocus()
+                        }
+                    }
+                    Repeater {
+                        model: viewport.plan.handles.length
+                        delegate: MouseArea {
+                            required property int index
+                            readonly property var handle: viewport.plan.handles[index]
+                            property real origin
+                            readonly property rect region: handle ? handle.rect : Qt.rect(0, 0, 0, 0)
+                            x: region.x; y: region.y; width: region.width; height: region.height
+                            hoverEnabled: true
+                            cursorShape: handle && handle.down ? Qt.SplitVCursor : Qt.SplitHCursor
+                            onPressed: mouse => {
+                                const p = mapToItem(splits, mouse.x, mouse.y)
+                                origin = (handle.down ? p.y : p.x) - handle.cut
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed || !handle) return
+                                const p = mapToItem(splits, mouse.x, mouse.y)
+                                const cut = (handle.down ? p.y : p.x) - origin
+                                const next = Object.assign({}, viewport.ratios)
+                                next[handle.key] = Math.max(0.01, Math.min(0.99, cut / handle.span))
+                                viewport.ratios = next
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                readonly property bool highlight: parent.containsMouse || parent.pressed
+                                width: parent.handle && parent.handle.down ? parent.width : highlight ? 3 : 1
+                                height: parent.handle && parent.handle.down ? highlight ? 3 : 1 : parent.height
+                                color: highlight ? Theme.mint : Theme.line
+                                radius: 2
+                                visible: !Theme.mac || highlight
+                            }
                         }
                     }
                 }

@@ -24,7 +24,17 @@ ApplicationWindow {
     palette.highlightedText: Theme.base
 
     function newBox() {
-        Workspace.create(Workspace.session, Workspace.windowName)
+        Workspace.create(Workspace.session, Workspace.windowName, currentDirectory())
+    }
+    function currentDirectory() {
+        for (let i = 0; i < boxes.count; ++i) {
+            const box = boxes.itemAt(i)
+            if (box.activeFocus) return box.info.cwd
+        }
+        return boxes.count ? boxes.itemAt(0).info.cwd : ""
+    }
+    function browse() {
+        Workspace.browse(currentDirectory())
     }
     function newGroup(session) {
         creation.session = session
@@ -35,6 +45,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+T"; enabled: Workspace.online; onActivated: app.newGroup(false) }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: Workspace.online; onActivated: app.newGroup(true) }
     Shortcut { sequence: "Ctrl+Shift+B"; onActivated: sidebar.visible = !sidebar.visible }
+    Shortcut { sequence: "Ctrl+Shift+E"; enabled: Workspace.online; onActivated: app.browse() }
     Connections {
         target: Workspace
         function onFocusRequested(id) {
@@ -87,11 +98,18 @@ ApplicationWindow {
                     elide: Text.ElideMiddle
                 }
                 ActionButton {
-                    text: viewport.width > 530 ? "New window" : ""
+                    text: viewport.width > 640 ? "New window" : ""
                     symbol: "window"
                     hint: "New window  ·  Ctrl+Shift+T"
                     enabled: Workspace.online
                     onClicked: app.newGroup(false)
+                }
+                ActionButton {
+                    text: viewport.width > 540 ? "Files" : ""
+                    symbol: "folder"
+                    hint: "Browse files  ·  Ctrl+Shift+E"
+                    enabled: Workspace.online
+                    onClicked: app.browse()
                 }
                 ActionButton {
                     primary: true

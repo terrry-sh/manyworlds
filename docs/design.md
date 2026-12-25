@@ -9,7 +9,7 @@ running an editor, or showing nothing.
 
 | Owner | Responsibility |
 | --- | --- |
-| Rust server | Boxes, PTYs, authoritative libghostty state, question lifetime and replies |
+| Rust server | Boxes, filesystem paths and reads, PTYs, authoritative libghostty state, question lifetime and replies |
 | Qt Quick / QML | Workspace layout, focus, window navigation, attention list and inline replies |
 | Qt C++ | Socket connections, workspace model, terminal rendering, selection and input |
 | `mw` CLI | Start the server and operate the same boxes as the GUI |
@@ -39,6 +39,13 @@ snapshot, applies output to libghostty and coalesces updates once per frame.
 the item replaces only the changed row textures. Qt Quick composites the
 rows and the QML cursor using the selected graphics backend.
 
+The box loader instantiates either a terminal or a native file view. The
+server resolves paths and performs bounded reads on Tokio's blocking pool.
+Each visible file view uses its own connection for `read_box` and watches
+its local path for changes. The UI coalesces refreshes and drops superseded
+responses. Browser navigation and the linked preview survive client
+disconnects without allocating a PTY or a Ghostty terminal.
+
 ## What to borrow, and where to diverge
 
 These are independent design directions, not additional v1 guarantees.
@@ -49,7 +56,7 @@ These are independent design directions, not additional v1 guarantees.
 | [Nex: split geometry](https://github.com/huacnlee/nex/blob/main/crates/nex-core/src/layout.rs) | The server owns split structure and relative sizes. | Move the current flat Qt split into a revisioned window tree. Keep keyboard focus and temporary zoom local to each client. A move should preserve the box, PTY and pending question. |
 | [Rex Rune: activity list](https://github.com/shuv1337/rex-rune/blob/master/src/app/terminal_list.rs) | Find work by state across sessions. | The sidebar opens a pending question in its reply field; a plain `waiting` report just opens its box. |
 | [Rex Rune: terminal search](https://github.com/shuv1337/rex-rune/blob/master/src/terminal/search.rs) | Search scrollback with libghostty and highlight matches in the view. | Keep search, scroll position and selection local. Searching must not change the shared PTY or generate agent events. |
-| [rexweb: WebKit panes](https://github.com/acoyfellow/rexweb) | A preview can sit alongside the shell it belongs to. | Defer browser embedding. A read-only diff or file preview is a smaller first non-terminal box for Linux. |
+| [rexweb: WebKit panes](https://github.com/acoyfellow/rexweb) | A preview can sit alongside the shell it belongs to. | Defer web embedding. The first non-terminal boxes are a folder browser and a read-only file preview. |
 
 ## Next checks, in order
 

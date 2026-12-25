@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
@@ -17,6 +18,88 @@ const MW: &str = env!("CARGO_BIN_EXE_mw");
 struct Server {
     process: Child,
     dir: tempfile::TempDir,
+}
+
+#[test]
+fn file_boxes_keep_their_paths_and_reuse_a_preview_without_a_terminal() {
+    let server = Server::start();
+    let root = server.dir.path().join("project");
+    let sub = root.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(root.join(".secret"), "private").unwrap();
+    fs::write(root.join("README.md"), "hello").unwrap();
+    fs::write(sub.join("demo.json"), "{\"ok\":true}").unwrap();
+    fs::write(sub.join("raw"), [0, 1, 2, 255]).unwrap();
+    assert_eq!(server.cli(&["files", root.to_str().unwrap()]), "1\n");
+    let mut watch = server.connect(json!({"op":"watch"}));
+    let browser = &read(&mut watch)["boxes"][0];
+    assert_eq!(browser["kind"], "files");
+    assert_eq!(browser["running"], false);
+    let listing = server.call(json!({"op":"read_box","id":1}));
+    let entries = listing["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["name"], "src");
+    assert_eq!(entries[1]["size"], 5);
+    let hidden = server.call(json!({"op":"read_box","id":1,"hidden":true,"filter":"SEC"}));
+    assert_eq!(hidden["entries"][0]["name"], ".secret");
+
+    assert_eq!(server.cli(&["open", "1", "src"]), "1\n");
+    assert_eq!(
+        read(&mut watch)["boxes"][0]["path"],
+        json!(sub.canonicalize().unwrap())
+    );
+    drop(watch);
+    assert_eq!(server.cli(&["open", "1", "demo.json"]), "2\n");
+    let mut watch = server.connect(json!({"op":"watch"}));
+    let boxes = &read(&mut watch)["boxes"];
+    assert_eq!(boxes[1]["kind"], "preview");
+    assert_eq!(boxes[1]["source"], 1);
+    assert_eq!(boxes[1]["window"], boxes[0]["window"]);
+    let preview = server.call(json!({"op":"read_box","id":2}));
+    assert_eq!(preview["format"], "json");
+    assert_eq!(preview["text"], "{\n  \"ok\": true\n}");
+    assert_eq!(server.cli(&["open", "1", "raw"]), "2\n");
+    assert_eq!(read(&mut watch)["boxes"].as_array().unwrap().len(), 2);
+    for request in [
+        json!({"op":"attach","id":1}),
+        json!({"op":"input","id":1,"data":"YQ=="}),
+        json!({"op":"ask","id":2,"question":"Run?"}),
+        json!({"op":"capture","id":2}),
+        json!({"op":"open_path","id":1,"path":"missing"}),
+    ] {
+        assert!(
+            server.call(request.clone())["error"].is_string(),
+            "{request}"
+        );
+    }
+    server.cli(&["close", "1"]);
+    let binary = server.call(json!({"op":"read_box","id":2}));
+    assert_eq!(binary["format"], "hex");
+    assert!(binary["text"].as_str().unwrap().contains("00 01 02 ff"));
+}
+
+#[test]
+fn previews_are_bounded_and_special_files_are_rejected() {
+    let server = Server::start();
+    let path = server.dir.path().join("long.txt");
+    fs::write(&path, "a".repeat(128 * 1024 - 1) + "€").unwrap();
+    server.cli(&["files", path.to_str().unwrap()]);
+    let view = server.call(json!({"op":"read_box","id":1}));
+    assert_eq!(view["truncated"], true);
+    assert_eq!(view["format"], "text");
+    assert_eq!(view["text"].as_str().unwrap().len(), 128 * 1024 - 1);
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+    assert!(server.call(json!({"op":"read_box","id":1}))["error"].is_string());
+    let rejected = server.call(json!({"op":"files","session":"s","window":"w","path":path}));
+    assert!(rejected["error"].is_string());
+    assert_eq!(
+        server.call(json!({"op":"list"}))["boxes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 impl Drop for Server {
@@ -171,6 +254,7 @@ fn agent_channel_is_box_bound_and_reusable_without_terminal_io() {
         exchange '{"v":1,"op":"close","id":1}' '"error"'
         exchange '{"v":1,"op":"status","id":1,"status":"failed"}' '"error"'
         exchange '{"v":1,"op":"list"}' '"error"'
+        exchange '{"v":1,"op":"files","session":"Main","window":"Files","path":"/"}' '"error"'
         exchange '{"v":1,"op":"status","status":"working"}' '"ok":true'
         exchange '{"v":1,"op":"ask","question":"First?"}' '"text":"alpha"'
         exchange '{"v":1,"op":"ask","question":"Second?"}' '"text":"beta"'

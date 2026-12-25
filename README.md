@@ -6,8 +6,9 @@ client built with **Qt Quick and QML**. Both use **libghostty-vt** for
 terminal state.
 
 A **session** groups named **windows**. Each window displays one or more
-resizable **boxes** side by side. Each box runs a command or shell on its own
-pseudoterminal. The server owns the processes, screen, and scrollback. Quit
+resizable **boxes** side by side. A box can be a terminal, a folder browser,
+or a file preview. The server owns the open paths and each terminal's process,
+screen, and scrollback. Quit
 the GUI and reconnect later, even from another GUI on the same account.
 Stopping the server ends the sessions; state is in memory.
 
@@ -66,9 +67,42 @@ multiple clients the last resize determines the shared box dimensions.
 | Ctrl+Shift+N | New session |
 | Ctrl+Shift+T | New window |
 | Ctrl+Shift+D | New box in this window |
+| Ctrl+Shift+E | Browse files in the focused box's directory |
 | Ctrl+Shift+B | Toggle the sidebar |
 | Ctrl+Shift+C / V | Copy selection / paste |
 | Mouse wheel | Scroll terminal history |
+
+## Files and previews
+
+Click **Files** or press **Ctrl+Shift+E**. From a terminal this starts in
+its launch directory. From a browser, **New box** opens a shell in the
+folder you're viewing. You can also start without any terminals:
+
+```sh
+browser=$(mw files --session Demo --window Development .)
+mw open "$browser" src            # Navigate into src
+mw open "$browser" main.rs        # Preview alongside the browser
+mw files README.md                # Independent preview in Main / Terminal
+```
+
+![Folder browser and linked file preview in Manyworlds](docs/files.png)
+
+Double-click or press **Enter** to open a folder or file. Each browser
+reuses its own preview. Both are read-only and keep their paths while the
+GUI is disconnected. The server reads regular files directly, without a
+shell or PTY. Previews show text, formatted JSON, PNG/JPEG images or hex.
+[Size limits](docs/protocol.md#file-boxes) keep large files bounded.
+
+| Files shortcut | Action |
+| --- | --- |
+| ↑ / ↓ | Select an entry |
+| Backspace / ← | Go up one directory |
+| Ctrl+L | Enter a relative or absolute path |
+| / or Ctrl+F | Filter names; Esc clears the filter |
+| Ctrl+H | Toggle hidden entries |
+| Y | Copy the selected path from the list |
+| F5 | Refresh the browser or preview |
+| Esc in a linked preview | Return to its browser |
 
 ## Coding agents
 

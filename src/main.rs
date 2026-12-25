@@ -43,6 +43,19 @@ enum Command {
         #[arg(last = true)]
         argv: Vec<String>,
     },
+    /// Open a folder browser or a read-only file preview in a new box.
+    Files {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "Main")]
+        session: String,
+        #[arg(long, default_value = "Terminal")]
+        window: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Navigate a browser, or open a file beside it. Paths are relative to the browser.
+    Open { id: u32, path: PathBuf },
     /// List sessions, windows and boxes.
     List,
     /// Read a terminal as plain text.
@@ -111,6 +124,18 @@ async fn main() -> Result<()> {
             argv,
             cwd: Some(env::current_dir()?),
         },
+        Command::Files {
+            path,
+            session,
+            window,
+            name,
+        } => Request::Files {
+            path: env::current_dir()?.join(path),
+            session,
+            window,
+            name,
+        },
+        Command::Open { id, path } => Request::OpenPath { id, path },
         Command::List => Request::List,
         Command::Capture { id } => Request::Capture { id },
         Command::Send {
@@ -161,6 +186,18 @@ async fn main() -> Result<()> {
     if let Some(boxes) = result["boxes"].as_array() {
         for b in boxes {
             let field = |k: &str| b[k].as_str().unwrap_or("");
+            if let Some(path) = b["path"].as_str() {
+                println!(
+                    "{}\t{} / {} / {}\t{}  {}",
+                    b["id"],
+                    field("session"),
+                    field("window"),
+                    field("name"),
+                    field("kind"),
+                    path.escape_debug()
+                );
+                continue;
+            }
             let token = b["token"]
                 .as_u64()
                 .map(|n| format!(" [question {n}]"))

@@ -1,4 +1,5 @@
 #include "workspace.h"
+#include <algorithm>
 
 namespace {
 using Group = QPair<QString, QString>;
@@ -6,6 +7,12 @@ Group groupOf(const QJsonObject &box) {
     return {box["session"].toString(), box["window"].toString()};
 }
 int idOf(const QJsonObject &box) { return box["id"].toInt(); }
+// Keep a linked preview beside its browser even when another shell was
+// added in between. The key stays stable if the browser is later closed.
+qint64 positionOf(const QJsonObject &box) {
+    const int owner = box["source"].toInt();
+    return owner ? 2LL * owner + 1 : 2LL * idOf(box);
+}
 }
 
 void Workspace::start() {
@@ -65,15 +72,17 @@ void Workspace::send(const QJsonObject &command) {
     if (!online() || !commands.send(command)) Q_EMIT error("Disconnected from mw serve");
 }
 
-void Workspace::create(QString session, QString window) {
+void Workspace::create(QString session, QString window, QString cwd) {
     if (session.isEmpty()) session = "Main";
     if (window.isEmpty()) window = "Terminal";
-    QString cwd = QDir::currentPath();
-    for (const auto &value : all) {
-        auto box = value.toObject();
-        if (groupOf(box) == Group{session, window}) cwd = box["cwd"].toString();
-    }
+    if (cwd.isEmpty()) cwd = QDir::currentPath();
     send({{"op", "new"}, {"session", session}, {"window", window}, {"cwd", cwd}});
+}
+
+void Workspace::browse(QString cwd) {
+    send({{"op", "files"}, {"session", session().isEmpty() ? "Main" : session()},
+          {"window", windowName().isEmpty() ? "Terminal" : windowName()},
+          {"path", cwd.isEmpty() ? QDir::currentPath() : cwd}});
 }
 
 void Workspace::selectBox(int id) {
@@ -105,7 +114,11 @@ void Workspace::refresh() {
             {"selected", it.key() == current}});
         lastSession = it.key().first;
     }
-    syncRows(byWindow.value(current));
+    auto next = byWindow.value(current);
+    std::sort(next.begin(), next.end(), [](const auto &a, const auto &b) {
+        return positionOf(a) < positionOf(b);
+    });
+    syncRows(next);
     if (groups != nextGroups || waiting != nextWaiting) {
         groups = nextGroups;
         waiting = nextWaiting;
@@ -115,18 +128,18 @@ void Workspace::refresh() {
 }
 
 void Workspace::syncRows(const QList<QJsonObject> &next) {
-    // The server returns ascending, immutable IDs. Keep unaffected delegates
-    // alive: a status change must not discard a reply draft or reattach a PTY.
+    // Keep unaffected delegates alive: a status change must not discard a
+    // reply draft or reattach a PTY.
     int row = 0;
     while (row < visible.size() || row < next.size()) {
         if (row == next.size() ||
-            (row < visible.size() && idOf(visible[row]) < idOf(next[row]))) {
+            (row < visible.size() && positionOf(visible[row]) < positionOf(next[row]))) {
             beginRemoveRows({}, row, row);
             visible.removeAt(row);
             endRemoveRows();
             continue;
         }
-        if (row == visible.size() || idOf(next[row]) < idOf(visible[row])) {
+        if (row == visible.size() || positionOf(next[row]) < positionOf(visible[row])) {
             beginInsertRows({}, row, row);
             visible.insert(row, next[row]);
             endInsertRows();

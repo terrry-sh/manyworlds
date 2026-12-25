@@ -1,3 +1,5 @@
+mod files;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -35,11 +37,21 @@ struct Question {
     answer: oneshot::Sender<String>,
 }
 
-struct TerminalBox {
+struct WorkspaceBox {
     session: String,
     window: String,
     name: String,
     cwd: PathBuf,
+    content: Content,
+}
+
+enum Content {
+    Terminal(Box<TerminalBox>),
+    Directory,
+    Preview { path: PathBuf, source: Option<u32> },
+}
+
+struct TerminalBox {
     terminal: Terminal,
     pty: Option<Pty>,
     output: broadcast::Sender<Rc<Vec<u8>>>,
@@ -76,15 +88,25 @@ type Shared = Rc<RefCell<Server>>;
 
 struct Server {
     socket: PathBuf,
-    boxes: BTreeMap<u32, TerminalBox>,
+    boxes: BTreeMap<u32, WorkspaceBox>,
     next_id: u32,
     next_token: u32,
     changed: watch::Sender<()>,
 }
 
 impl Server {
-    fn get(&mut self, id: u32) -> Result<&mut TerminalBox> {
-        self.boxes.get_mut(&id).context("unknown box")
+    fn terminal(&mut self, id: u32) -> Result<&mut TerminalBox> {
+        match &mut self.boxes.get_mut(&id).context("unknown box")?.content {
+            Content::Terminal(terminal) => Ok(terminal),
+            _ => bail!("not a terminal box"),
+        }
+    }
+
+    fn insert(&mut self, item: WorkspaceBox) -> u32 {
+        let id = self.next_id;
+        self.boxes.insert(id, item);
+        self.next_id += 1;
+        id
     }
 
     fn list(&self) -> Value {
@@ -92,11 +114,29 @@ impl Server {
             .boxes
             .iter()
             .map(|(id, b)| {
-                json!({
+                let mut info = json!({
                     "id": id, "session": b.session, "window": b.window, "name": b.name,
-                    "cwd": b.cwd, "running": b.pty.is_some(), "status": b.status,
-                    "message": b.message, "token": b.pending.as_ref().map(|q| q.token),
-                })
+                    "cwd": b.cwd, "running": false, "status": "idle", "message": "", "token": null,
+                });
+                match &b.content {
+                    Content::Terminal(t) => {
+                        info["kind"] = "terminal".into();
+                        info["running"] = t.pty.is_some().into();
+                        info["status"] = json!(t.status);
+                        info["message"] = json!(t.message);
+                        info["token"] = json!(t.pending.as_ref().map(|q| q.token));
+                    }
+                    Content::Directory => {
+                        info["kind"] = "files".into();
+                        info["path"] = json!(b.cwd);
+                    }
+                    Content::Preview { path, source } => {
+                        info["kind"] = "preview".into();
+                        info["path"] = json!(path);
+                        info["source"] = json!(source);
+                    }
+                }
+                info
             })
             .collect();
         json!({"boxes": boxes})
@@ -107,7 +147,7 @@ impl Server {
     }
 
     fn cancel(&mut self, id: u32, token: u32) {
-        if let Ok(b) = self.get(id)
+        if let Ok(b) = self.terminal(id)
             && b.pending.as_ref().is_some_and(|q| q.token == token)
         {
             b.pending = None;
@@ -133,13 +173,21 @@ fn validate(s: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
+fn validate_labels(session: &str, window: &str, name: &str) -> Result<()> {
+    for label in [session, window, name] {
+        validate(label, 128)?;
+        ensure!(!label.trim().is_empty(), "empty label");
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Peer {
     Control,
     Agent(u32),
 }
 
-fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
+async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
     let mut data: Value = serde_json::from_slice(line)?;
     ensure!(data["v"] == 1, "expected protocol v1");
     if let Peer::Agent(id) = peer {
@@ -150,11 +198,22 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
         ensure!(data.get("id").is_none(), "agent channel has a fixed box");
         data["id"] = id.into();
     }
-    let mut server = state.borrow_mut();
+    // File I/O can stall on a mount. Resolve paths and read on the blocking
+    // pool without holding the workspace borrow or delaying PTY callbacks.
     let mut result = json!({"ok": true});
     match serde_json::from_value(data)? {
-        Request::List => return Ok(Reply::Once(server.list())),
-        Request::Watch => return Ok(Reply::Watch(server.changed.subscribe())),
+        Request::Files {
+            session,
+            window,
+            name,
+            path,
+        } => return files::create(state, session, window, name, path).await,
+        Request::OpenPath { id, path } => return files::open(state, id, path).await,
+        Request::ReadBox { id, hidden, filter } => {
+            return files::read(state, id, hidden, filter).await;
+        }
+        Request::List => return Ok(Reply::Once(state.borrow().list())),
+        Request::Watch => return Ok(Reply::Watch(state.borrow().changed.subscribe())),
         Request::New {
             session,
             window,
@@ -163,12 +222,10 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             argv,
             agent,
         } => {
+            let mut server = state.borrow_mut();
             let id = server.next_id;
             let name = name.unwrap_or_else(|| format!("Box {id}"));
-            for label in [&session, &window, &name] {
-                validate(label, 128)?;
-                ensure!(!label.trim().is_empty(), "empty label");
-            }
+            validate_labels(&session, &window, &name)?;
             let cwd = cwd.unwrap_or(std::env::current_dir()?);
             ensure!(cwd.is_absolute(), "cwd must be absolute");
             let mut terminal = Terminal::new(TerminalOptions {
@@ -197,7 +254,7 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                 &argv,
                 move |bytes| {
                     if let Some(state) = reader.upgrade()
-                        && let Ok(b) = state.borrow_mut().get(id)
+                        && let Ok(b) = state.borrow_mut().terminal(id)
                     {
                         b.output(bytes);
                     }
@@ -205,7 +262,7 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                 move |ok, message| {
                     if let Some(state) = exit.upgrade() {
                         let mut server = state.borrow_mut();
-                        if let Ok(b) = server.get(id) {
+                        if let Ok(b) = server.terminal(id) {
                             b.pty = None;
                             b.pending = None;
                             b.status = if ok { Status::Done } else { Status::Failed };
@@ -221,37 +278,41 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                     let _ = client(channel, state, Peer::Agent(id)).await;
                 });
             }
-            server.boxes.insert(
-                id,
-                TerminalBox {
-                    session,
-                    window,
-                    name,
-                    cwd,
+            server.insert(WorkspaceBox {
+                session,
+                window,
+                name,
+                cwd,
+                content: Content::Terminal(Box::new(TerminalBox {
                     terminal,
                     pty: Some(pty),
                     output: broadcast::channel(256).0,
                     status: Status::Idle,
                     message: String::new(),
                     pending: None,
-                },
-            );
-            server.next_id += 1;
+                })),
+            });
             result["id"] = id.into();
         }
         Request::Close { id } => {
-            server.boxes.remove(&id).context("unknown box")?;
+            state
+                .borrow_mut()
+                .boxes
+                .remove(&id)
+                .context("unknown box")?;
         }
         Request::Capture { id } => {
+            let mut server = state.borrow_mut();
             let mut fmt = Formatter::new(
-                &server.get(id)?.terminal,
+                &server.terminal(id)?.terminal,
                 FormatterOptions::new().with_trim(true),
             )?;
             let bytes = fmt.format_alloc()?;
             return Ok(Reply::Once(json!({"text": std::str::from_utf8(&bytes)?})));
         }
         Request::Attach { id } => {
-            let b = server.get(id)?;
+            let mut server = state.borrow_mut();
+            let b = server.terminal(id)?;
             // No await between taking the snapshot and subscribing: the first
             // live byte is exactly the one after the snapshot.
             let bytes = snapshot::encode(&b.terminal)?;
@@ -259,14 +320,16 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             return Ok(Reply::Attach(snapshot, b.output.subscribe()));
         }
         Request::Input { id, data } => {
-            server
-                .get(id)?
+            state
+                .borrow_mut()
+                .terminal(id)?
                 .running()?
                 .send(BASE64_STANDARD.decode(data)?)?;
             return Ok(Reply::Once(result));
         }
         Request::Resize { id, cols, rows } => {
-            let b = server.get(id)?;
+            let mut server = state.borrow_mut();
+            let b = server.terminal(id)?;
             b.running()?.resize(cols, rows)?;
             b.terminal.resize(cols, rows, 0, 0)?;
             let _ = b.output.send(Rc::new(frame(
@@ -280,7 +343,8 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             message,
         } => {
             validate(&message, 2048)?;
-            let b = server.get(id)?;
+            let mut server = state.borrow_mut();
+            let b = server.terminal(id)?;
             b.running()?;
             ensure!(b.pending.is_none(), "question pending");
             b.status = status;
@@ -289,9 +353,10 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
         Request::Ask { id, question } => {
             validate(&question, 2048)?;
             ensure!(!question.trim().is_empty(), "empty question");
+            let mut server = state.borrow_mut();
             let token = server.next_token;
             server.next_token += 1;
-            let b = server.get(id)?;
+            let b = server.terminal(id)?;
             b.running()?;
             ensure!(b.pending.is_none(), "question pending");
             let (answer, rx) = oneshot::channel();
@@ -303,7 +368,8 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
         }
         Request::Answer { id, token, text } => {
             validate(&text, 4096)?;
-            let b = server.get(id)?;
+            let mut server = state.borrow_mut();
+            let b = server.terminal(id)?;
             ensure!(
                 b.pending.as_ref().is_some_and(|q| q.token == token),
                 "stale question"
@@ -316,7 +382,7 @@ fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             return Ok(Reply::Once(result));
         }
     }
-    server.changed();
+    state.borrow().changed();
     Ok(Reply::Once(result))
 }
 
@@ -337,6 +403,7 @@ async fn client(stream: UnixStream, state: Shared, peer: Peer) -> Result<()> {
             return Ok(());
         }
         let response = request(&state, peer, &line)
+            .await
             .unwrap_or_else(|e| Reply::Once(json!({"error": format!("{e:#}")})));
         match response {
             Reply::Once(value) => write.write_all(&frame(value)).await?,

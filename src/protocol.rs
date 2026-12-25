@@ -28,6 +28,23 @@ pub enum Request {
         #[serde(default)]
         agent: bool,
     },
+    Files {
+        session: String,
+        window: String,
+        name: Option<String>,
+        path: PathBuf,
+    },
+    OpenPath {
+        id: u32,
+        path: PathBuf,
+    },
+    ReadBox {
+        id: u32,
+        #[serde(default)]
+        hidden: bool,
+        #[serde(default)]
+        filter: String,
+    },
     Close {
         id: u32,
     },

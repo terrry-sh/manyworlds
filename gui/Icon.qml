@@ -18,6 +18,30 @@ Canvas {
         c.lineJoin = "round"
         c.beginPath()
         switch (symbol) {
+        case "folder":
+            c.moveTo(2, 6); c.lineTo(2, 4); c.lineTo(8, 4); c.lineTo(10, 6)
+            c.lineTo(18, 6); c.lineTo(18, 16); c.lineTo(2, 16); c.closePath()
+            c.moveTo(2, 8); c.lineTo(18, 8)
+            break
+        case "file":
+            c.moveTo(4, 2); c.lineTo(11, 2); c.lineTo(16, 7); c.lineTo(16, 18)
+            c.lineTo(4, 18); c.closePath()
+            c.moveTo(11, 2); c.lineTo(11, 7); c.lineTo(16, 7)
+            c.moveTo(7, 11); c.lineTo(13, 11)
+            break
+        case "up":
+            c.moveTo(4, 9); c.lineTo(10, 3); c.lineTo(16, 9)
+            c.moveTo(10, 3); c.lineTo(10, 17)
+            break
+        case "refresh":
+            c.arc(10, 10, 7, 0.2, 5.7)
+            c.lineTo(16, 2); c.moveTo(16, 6); c.lineTo(12, 6)
+            break
+        case "copy":
+            c.roundedRect(7, 7, 10, 11, 1, 1)
+            c.moveTo(4, 13); c.lineTo(3, 13); c.lineTo(3, 2)
+            c.lineTo(13, 2); c.lineTo(13, 4)
+            break
         case "worlds":
             c.translate(10, 10)
             c.rotate(-Math.PI / 4)

@@ -8,7 +8,7 @@ The server exports the resolved path to ordinary boxes. Default:
 `$HOME/.local/state/manyworlds/server.sock` without `XDG_RUNTIME_DIR`. The
 socket is mode `0600` and accepts only the server's effective UID. This is a
 per-user control interface: clients can launch commands and control all boxes
-on that server. A box ID identifies a terminal, not a permission boundary.
+on that server. A box ID identifies a workspace item, not a permission boundary.
 
 Send one UTF-8 JSON object per line, terminated with LF, at most 65,536 bytes
 including LF. Each object in either direction has `"v":1`. Request `op`
@@ -120,6 +120,9 @@ characters. IDs and tokens are scoped to one server lifetime.
 | `op` | Fields | Result in addition to `v` |
 | --- | --- | --- |
 | `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array, `agent` boolean (default false) | `ok:true`, numeric `id` |
+| `files` | `session`, `window`, absolute `path`, optional `name` | `ok:true`, new browser or preview `id` |
+| `open_path` | browser `id`, `path` relative to the browser or absolute | `ok:true`, browser or linked preview `id` |
+| `read_box` | file box `id`, optional `filter` string and `hidden` boolean | listing or preview described below |
 | `list` | none | `boxes` array |
 | `watch` | none | initial list and replacement lists on changes |
 | `capture` | `id` | `text` from Ghostty's plain text formatter |
@@ -131,18 +134,56 @@ characters. IDs and tokens are scoped to one server lifetime.
 `session` and `window` are names. A new pair creates a window; reusing a pair
 adds a box. Groups disappear with their last box. Labels are nonblank, at most
 128 UTF-8 bytes without control characters. Defaults: `Box ID`, server working
-directory, server shell. All boxes initially have 100 columns and 30 rows.
+directory, server shell. Terminal boxes initially have 100 columns and 30 rows.
 An exited box has `running:false`, a final `done` or `failed` status and an
 exit description. It remains readable until `close`.
 
 Example `list` or `watch` response:
 
 ```json
-{"v":1,"boxes":[{"id":7,"session":"Main","window":"Development","name":"Agent","cwd":"/project","running":true,"status":"waiting","message":"Which suite?","token":12}]}
+{"v":1,"boxes":[{"id":7,"kind":"terminal","session":"Main","window":"Development","name":"Agent","cwd":"/project","running":true,"status":"waiting","message":"Which suite?","token":12}]}
 ```
 
 The `token` field is `null` unless `ask` is pending. `watch` is a stream of
 current state, not a log; intermediate changes may be coalesced.
+
+## File boxes
+
+`list` and `watch` include `kind`: `terminal` (also the default if absent),
+`files` (directory), or `preview` (regular file). File boxes have `path`,
+`running:false`, `status:"idle"`, an empty message and no question. Their
+`cwd` is the directory being browsed or the file's parent. They reject
+terminal and agent operations. All three file operations use the control
+socket, never `MW_AGENT_FD`.
+
+```json
+{"v":1,"op":"files","session":"Main","window":"Development","path":"/project"}
+{"v":1,"ok":true,"id":8}
+{"v":1,"op":"read_box","id":8,"filter":"main"}
+{"v":1,"path":"/project","entries":[{"name":"main.rs","directory":false,"link":false,"size":12}],"truncated":false,"skipped":0}
+{"v":1,"op":"open_path","id":8,"path":"main.rs"}
+{"v":1,"ok":true,"id":9}
+{"v":1,"op":"read_box","id":9}
+{"v":1,"path":"/project/main.rs","format":"text","size":12,"text":"fn main() {}","truncated":false}
+```
+
+Paths are UTF-8 on the server host. Opening a path resolves symlinks.
+`open_path` changes the browser directory in place or creates/reuses its
+linked preview. A preview's `source` is the browser ID or `null` for an
+independent preview. Closing either leaves the other open. These paths
+are shared workspace state; filters and selections are local to a client.
+
+`read_box` is a one-shot read. File contents are never part of `watch`.
+Directory listings hide dotfiles unless `hidden:true`, match `filter` as a
+case-insensitive substring, and sort folders first. `size` is in bytes or
+`null` for non-regular entries. `skipped` counts non-UTF-8 names encountered.
+At most 2,000 matching entries are returned; narrow the filter if `truncated`.
+
+Previews include `size` in bytes and `format`. `text`, `json` and `hex`
+return a `text` string and a `truncated` flag. Text is limited to 128 KiB
+on a UTF-8 boundary. Valid `.json` files are pretty-printed if they fit.
+`png` and `jpeg` return standard base64 `data` for images up to 2 MiB.
+Other binary files and larger images show up to 4 KiB as hex.
 
 ## Terminal stream
 

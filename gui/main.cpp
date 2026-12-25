@@ -1,3 +1,4 @@
+#include "filereader.h"
 #include "terminal.h"
 #include "workspace.h"
 
@@ -14,6 +15,7 @@ int main(int argc, char **argv) {
     qmlRegisterSingletonInstance("Manyworlds", 1, 0, "Workspace", &workspace);
     qmlRegisterSingletonType(QUrl("qrc:/Theme.qml"), "Manyworlds", 1, 0, "Theme");
     qmlRegisterType<Terminal>("Manyworlds", 1, 0, "Terminal");
+    qmlRegisterType<FileReader>("Manyworlds", 1, 0, "FileReader");
     QQmlApplicationEngine engine;
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;

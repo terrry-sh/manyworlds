@@ -7,13 +7,14 @@ FocusScope {
     id: box
     required property int boxId
     required property var info
+    readonly property bool fileBox: info.kind === "files" || info.kind === "preview"
     readonly property int token: info.token || 0
     readonly property color statusInk: Theme.statusColor(info.status)
     clip: true
 
     function activate() {
         if (token) answer.forceActiveFocus()
-        else terminal.forceActiveFocus()
+        else content.forceActiveFocus()
     }
     function submit() {
         if (token)
@@ -21,7 +22,7 @@ FocusScope {
     }
     onTokenChanged: {
         answer.clear()
-        if (!token && box.activeFocus) terminal.forceActiveFocus()
+        if (!token && box.activeFocus) content.forceActiveFocus()
     }
 
     ColumnLayout {
@@ -31,14 +32,14 @@ FocusScope {
             Layout.fillWidth: true
             implicitHeight: 36
             color: box.activeFocus ? Theme.surface : Theme.rail
-            TapHandler { onTapped: terminal.forceActiveFocus() }
+            TapHandler { onTapped: content.forceActiveFocus() }
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 11
                 anchors.rightMargin: 4
                 spacing: 7
                 Icon {
-                    symbol: "terminal"
+                    symbol: box.fileBox ? (box.info.kind === "files" ? "folder" : "file") : "terminal"
                     ink: box.activeFocus ? Theme.mint : Theme.muted
                 }
                 Text {
@@ -50,11 +51,15 @@ FocusScope {
                     font.pixelSize: 13
                     font.weight: Font.DemiBold
                 }
-                Rectangle { width: 6; height: 6; radius: 3; color: box.statusInk }
-                Text { text: box.info.status; color: box.statusInk; font.pixelSize: 12 }
+                Rectangle { visible: !box.fileBox; width: 6; height: 6; radius: 3; color: box.statusInk }
+                Text {
+                    text: box.fileBox ? "read only" : box.info.status
+                    color: box.statusInk
+                    font.pixelSize: 12
+                }
                 ActionButton {
                     symbol: "close"
-                    hint: "Close box and stop its process"
+                    hint: box.fileBox ? "Close box" : "Close box and stop its process"
                     onClicked: Workspace.send({op: "close", id: box.boxId})
                 }
             }
@@ -104,7 +109,7 @@ FocusScope {
                         placeholderText: "Reply to agent"
                         selectByMouse: true
                         onAccepted: box.submit()
-                        Keys.onEscapePressed: terminal.forceActiveFocus()
+                        Keys.onEscapePressed: content.forceActiveFocus()
                         background: Rectangle {
                             radius: 5
                             color: Theme.base
@@ -120,10 +125,28 @@ FocusScope {
                 }
             }
         }
-        Terminal {
-            id: terminal
+        Loader {
+            id: content
             Layout.fillWidth: true
             Layout.fillHeight: true
+            focus: true
+            sourceComponent: box.fileBox ? files : shell
+        }
+    }
+    Component {
+        id: files
+        FileBox {
+            boxId: box.boxId
+            path: box.info.path
+            ownerId: box.info.source || 0
+            browser: box.info.kind === "files"
+            focus: true
+        }
+    }
+    Component {
+        id: shell
+        Terminal {
+            id: terminal
             focus: true
             live: box.info.running
             Component.onCompleted: attach(box.boxId)
@@ -165,7 +188,7 @@ FocusScope {
         focus: true
         standardButtons: Dialog.Yes | Dialog.No
         contentItem: Label { text: "Text contains control characters or newlines." }
-        onAccepted: terminal.confirmPaste(true)
-        onRejected: terminal.confirmPaste(false)
+        onAccepted: content.item.confirmPaste(true)
+        onRejected: if (content.item) content.item.confirmPaste(false)
     }
 }

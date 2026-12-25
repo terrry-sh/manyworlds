@@ -27,7 +27,8 @@ public:
     bool online() const { return watching && connected; }
 
     Q_INVOKABLE void selectBox(int id);
-    Q_INVOKABLE void create(QString session, QString window);
+    Q_INVOKABLE void create(QString session, QString window, QString cwd = {});
+    Q_INVOKABLE void browse(QString cwd);
     Q_INVOKABLE void send(const QJsonObject &command);
 
 Q_SIGNALS:

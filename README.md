@@ -169,6 +169,25 @@ messages, terminal streams, and the desktop client.
 
 ## Development
 
+With [just](https://just.systems/) installed, run `just` to list commands.
+`just build` uses the platform build script above. For an isolated workspace,
+run `just dev`: it builds the app, starts a temporary server and opens the
+desktop. Closing that desktop ends only the temporary sessions.
+
+| Command | Purpose |
+| --- | --- |
+| `just run` | Build and launch the desktop. On Linux, start `just serve` in another terminal first. |
+| `just gui` | Launch the existing desktop build. |
+| `just cli` | Build the release server and CLI without Qt. |
+| `just mw list --json` | Run the CLI against the default server or `MW_SOCKET`. |
+| `just test` | Run all Rust tests, or pass a filter such as `just test splits`. |
+| `just fmt` | Format Rust sources. |
+| `just check` | Check formatting, run Clippy and ShellCheck, then run the tests. |
+| `just clean` | Clean Cargo and CMake build products. |
+
+The recipes reuse the bundled Linux Ghostty library when present. To run
+the Rust checks directly:
+
 ```sh
 # Linux only: when using the bundled build, reuse its static library:
 export GHOSTTY_VT_LIB_DIR="$PWD/build/ghostty/lib"

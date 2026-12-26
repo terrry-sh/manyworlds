@@ -31,6 +31,18 @@ expanded title bar) at runtime. It starts a per-user server if needed.
 If you set `MW_SOCKET`, start the server on that socket yourself.
 Click **Start shell** or run `mw new` in a project directory.
 
+To install the built app and CLI for your account:
+
+```sh
+cmake --install build/macos --prefix "$HOME/Applications"
+mkdir -p "$HOME/.local/bin"
+ln -s "$HOME/Applications/Manyworlds.app/Contents/MacOS/mw" "$HOME/.local/bin/mw"
+open "$HOME/Applications/Manyworlds.app"
+```
+
+Keep `~/.local/bin` on your `PATH`. To update, quit the app, rebuild and
+repeat the `cmake --install` command.
+
 ## Build on Linux
 
 Install Rust 1.96+ with Cargo, Zig 0.17.x, a C++20 compiler, CMake 3.21+,

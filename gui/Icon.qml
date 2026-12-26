@@ -34,6 +34,13 @@ Canvas {
             c.moveTo(3, 17); c.lineTo(8, 12)
             c.moveTo(12, 8); c.lineTo(17, 3)
             break
+        case "command":
+            c.arc(4.5, 4.5, 2.5, Math.PI / 2, 2 * Math.PI)
+            c.arc(4.5, 15.5, 2.5, 0, 1.5 * Math.PI)
+            c.arc(15.5, 15.5, 2.5, -Math.PI / 2, Math.PI)
+            c.arc(15.5, 4.5, 2.5, Math.PI, 2.5 * Math.PI)
+            c.closePath()
+            break
         case "computer":
             c.roundedRect(3, 3, 14, 11, 1, 1)
             c.moveTo(1, 16); c.lineTo(19, 16)

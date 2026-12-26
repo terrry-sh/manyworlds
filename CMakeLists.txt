@@ -23,7 +23,12 @@ target_compile_features(manyworlds PRIVATE cxx_std_20)
 target_compile_definitions(manyworlds PRIVATE QT_NO_KEYWORDS)
 target_link_libraries(manyworlds PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Network Ghostty)
 if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(manyworlds PRIVATE gui/macos.mm)
+    # Rewriting the executable's rpaths at install time invalidates the signed bundle.
     set_target_properties(manyworlds PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH_USE_LINK_PATH TRUE
         MACOSX_BUNDLE TRUE OUTPUT_NAME Manyworlds
         MACOSX_BUNDLE_ICON_FILE "Manyworlds.icns"
         MACOSX_BUNDLE_GUI_IDENTIFIER "org.manyworlds.desktop"

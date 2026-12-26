@@ -6,8 +6,11 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QWindow>
 
 #ifdef Q_OS_MACOS
+void configureTitleBar(QWindow *window);
+
 static void startLocalServer() {
     // The bundle runs the same per-user server as the CLI. An explicit
     // socket is managed by its caller, never started by the desktop.
@@ -48,6 +51,10 @@ int main(int argc, char **argv) {
     QQmlApplicationEngine engine;
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
+#ifdef Q_OS_MACOS
+    if (auto *window = qobject_cast<QWindow *>(engine.rootObjects().first()))
+        configureTitleBar(window);
+#endif
     workspace.start();
     return app.exec();
 }

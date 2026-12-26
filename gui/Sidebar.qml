@@ -5,6 +5,8 @@ import Manyworlds 1.0
 
 Rectangle {
     id: rail
+    required property int titleBarInset
+    required property int titleBarHeight
     signal newSession()
     signal newWindow()
     signal browse()
@@ -57,33 +59,30 @@ Rectangle {
         }
         RowLayout {
             visible: Theme.mac
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: rail.titleBarHeight
+            Layout.bottomMargin: 4
             Layout.fillWidth: true
-            Layout.leftMargin: 79
+            Layout.leftMargin: rail.titleBarInset - parent.anchors.leftMargin
             spacing: 4
             ActionButton {
                 symbol: "sidebar"
-                compact: true
                 hint: "Hide sidebar  ⌘/"
                 onClicked: rail.hideSidebar()
             }
             Item { Layout.fillWidth: true }
             ActionButton {
                 symbol: "folder"
-                compact: true
                 enabled: Workspace.online
                 hint: "Browse files  ⇧⌘E"
                 onClicked: rail.browse()
             }
             ActionButton {
-                text: "⌘"
-                compact: true
+                symbol: "command"
                 hint: "Command palette  ⇧⌘P"
                 onClicked: rail.showCommands()
             }
             ActionButton {
                 symbol: "plus"
-                compact: true
                 enabled: Workspace.online
                 hint: "New window  ⌘T"
                 onClicked: rail.newWindow()

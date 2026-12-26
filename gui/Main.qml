@@ -17,6 +17,8 @@ ApplicationWindow {
         if (Theme.mac && typeof topPadding !== "undefined") app.topPadding = 0
     }
     flags: Theme.mac ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
+    readonly property int titleBarInset: Theme.mac && visibility !== Window.FullScreen ? 84 : 12
+    readonly property int titleBarHeight: Theme.mac ? 40 : 56
     font.pixelSize: 13
     palette.window: Theme.surface
     palette.windowText: Theme.ink
@@ -151,6 +153,8 @@ ApplicationWindow {
         spacing: 0
         Sidebar {
             id: sidebar
+            titleBarInset: app.titleBarInset
+            titleBarHeight: app.titleBarHeight
             Layout.fillHeight: true
             onNewSession: app.newGroup(true)
             onNewWindow: app.newGroup(false)
@@ -162,14 +166,12 @@ ApplicationWindow {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: Theme.mac ? 7 : 0
-            Layout.leftMargin: Theme.mac && !sidebar.visible ? 7 : 0
             spacing: 0
             RowLayout {
                 visible: !Theme.mac || !sidebar.visible
-                Layout.leftMargin: Theme.mac ? 84 : 12
+                Layout.leftMargin: app.titleBarInset
                 Layout.rightMargin: 14
-                Layout.preferredHeight: Theme.mac ? 35 : 56
+                Layout.preferredHeight: app.titleBarHeight
                 spacing: 8
                 ActionButton {
                     symbol: "sidebar"
@@ -184,6 +186,11 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                     color: Theme.ink
                     elide: Text.ElideMiddle
+                    MouseArea {
+                        enabled: Theme.mac
+                        anchors.fill: parent
+                        onPositionChanged: if (pressed) app.startSystemMove()
+                    }
                 }
                 ActionButton {
                     text: viewport.width > 640 ? "New window" : ""
@@ -213,6 +220,9 @@ ApplicationWindow {
                 id: viewport
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.margins: Theme.mac ? 7 : 0
+                Layout.leftMargin: Theme.mac && !sidebar.visible ? 7 : 0
+                Layout.topMargin: Theme.mac ? (sidebar.visible ? 7 : 3) : 0
                 clip: true
                 property int zoom: 0
                 property var ratios: ({})

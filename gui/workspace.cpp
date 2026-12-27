@@ -1,4 +1,5 @@
 #include "workspace.h"
+#include <QProcess>
 
 namespace {
 using Group = QPair<QString, QString>;
@@ -82,6 +83,14 @@ void Workspace::browse(QString cwd) {
     send({{"op", "files"}, {"session", session().isEmpty() ? "Main" : session()},
           {"window", windowName().isEmpty() ? "Terminal" : windowName()},
           {"path", cwd.isEmpty() ? QDir::currentPath() : cwd}});
+}
+
+void Workspace::startChat(const QString &command, const QString &cwd) {
+    const auto argv = QProcess::splitCommand(command);
+    if (argv.isEmpty()) return;
+    send({{"op", "acp"}, {"session", session().isEmpty() ? "Main" : session()},
+          {"window", windowName().isEmpty() ? "Chat" : windowName()},
+          {"cwd", cwd}, {"argv", QJsonArray::fromStringList(argv)}});
 }
 
 QString Workspace::displayPath(const QString &path) const {

@@ -6,8 +6,9 @@ client built with **Qt Quick and QML**. Both use **libghostty-vt** for
 terminal state.
 
 A **session** groups named **windows**. Each window displays one or more
-resizable **boxes** in horizontal and vertical splits. A box can be a terminal, a folder browser,
-or a file preview. The server owns the open paths and each terminal's process,
+resizable **boxes** in horizontal and vertical splits. A box can be a terminal,
+an ACP chat, a folder browser, or a file preview. The server owns agent sessions,
+open paths and each terminal's process,
 screen, scrollback and split placement. Quit the GUI and reconnect later,
 even from another GUI on the same account.
 Stopping the server ends the sessions; state is in memory.
@@ -53,7 +54,7 @@ Rust and Zig already on `PATH`:
 sudo apt install build-essential cmake pkg-config curl libssl-dev fonts-dejavu-core \
     qt6-base-dev qt6-declarative-dev qml6-module-qtqml qml6-module-qtqml-workerscript \
     qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-    qml6-module-qtquick-templates qml6-module-qtquick-window
+    qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-dialogs
 sh scripts/build-linux.sh
 export PATH="$PWD/target/release:$PWD/build:$PATH"
 mw serve
@@ -107,6 +108,7 @@ multiple clients the last resize determines the shared box dimensions.
 | ⌥⌘ + arrow | Click a box | Move focus |
 | ⇧⌘Return | Ctrl+Shift+Return | Zoom or restore a box |
 | ⇧⌘P | Ctrl+Shift+P | Search commands and windows |
+| ⇧⌘A | Ctrl+Shift+A | New ACP chat |
 | ⇧⌘E | Ctrl+Shift+E | Browse files in the focused box's directory |
 | ⌘/ | Ctrl+Shift+B | Toggle the sidebar |
 | ⌘C / ⌘V | Ctrl+Shift+C / V | Copy selection / paste |
@@ -150,7 +152,54 @@ shell or PTY. Previews show text, formatted JSON, PNG/JPEG images or hex.
 
 ## Coding agents
 
-For a native integration, launch `mw new --agent -- your-agent`. The agent
+### ACP chat boxes
+
+Click the chat icon or choose **New ACP chat** in the command palette.
+Enter the command for an installed, authenticated
+[Agent Client Protocol](https://agentclientprotocol.com/) agent and select
+its working directory. For example, enter `opencode acp` or launch from
+your project directory:
+
+```sh
+mw new --acp --name Review -- opencode acp
+```
+
+The server runs the command directly over stdin/stdout, without a shell or
+terminal. Use an absolute executable path if the server's `PATH` differs
+from your shell's, especially when launching from Finder. In the dialog,
+double-quote paths with spaces.
+
+Press **Enter** to send or **Shift+Enter** for a new line. Replies render
+as Markdown. Use **Copy** on a highlighted code block to copy its source.
+Click a tool card to inspect the input, output and any file changes. When
+the agent supplies a proposed edit, its diff opens automatically so you
+can review it before answering a permission request. Requests also appear
+under **Needs attention**. Click **Stop** to cancel a turn.
+
+Use the sliders button beside the paperclip to change the model, mode or
+other settings offered by the agent between turns. If the agent publishes
+a plan, the checklist above the chat tracks its progress. Click its header
+to collapse it.
+
+Switching windows or quitting the GUI keeps the session and recent messages
+on the server. Closing the box stops the agent.
+
+Click the paperclip or drop up to 16 files onto the chat to
+[add context](docs/acp-context.png).
+Remove a file with its **×** before sending. Each attachment becomes a local
+ACP resource link, so the agent can read the file using its own tools.
+From the CLI, use `mw prompt BOX_ID 'Explain the setup' --file README.md`
+and repeat `--file` for more files.
+
+![ACP chat with a live plan, Python snippet and proposed edit](docs/acp.png)
+
+To try it without an account, launch the local test agent from this repository:
+`mw new --acp -- python3 tests/acp_agent.py`. Send `Add a greeting` to
+simulate an edit and permission request without changing a file.
+
+### Terminal integrations
+
+For the Manyworlds direct channel, launch `mw new --agent -- your-agent`. The agent
 gets a connected Unix socket in `MW_AGENT_FD`. Send `status` and `ask` as
 newline-delimited JSON on that socket. The server knows which box owns it.
 No terminal output, keystrokes or CLI subprocesses carry the conversation.
@@ -210,3 +259,4 @@ cargo clippy --locked --all-targets -- -D warnings
 For a system Ghostty install, set `GHOSTTY_VT_LIB_DIR` to the directory
 containing `libghostty-vt.a` instead. The integration tests start isolated
 servers and real PTYs, decode snapshots, and exercise agent request lifetimes.
+The ACP integration test uses Python 3.

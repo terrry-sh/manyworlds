@@ -7,7 +7,7 @@ use std::{env, path::PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::{Parser, Subcommand};
-use protocol::{Direction, Request, Split, Status};
+use protocol::{Direction, Launch, Request, Split, Status};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -40,6 +40,9 @@ enum Command {
         /// Give the command a dedicated, box-bound JSON socket via MW_AGENT_FD.
         #[arg(long, requires = "argv")]
         agent: bool,
+        /// Open a native chat with an Agent Client Protocol command over stdio.
+        #[arg(long, requires = "argv", conflicts_with = "agent")]
+        acp: bool,
         /// Split an existing box in the same window to the right.
         #[arg(long, group = "placement")]
         right_of: Option<u32>,
@@ -70,6 +73,16 @@ enum Command {
     Open { id: u32, path: PathBuf },
     /// List sessions, windows and boxes.
     List,
+    /// Start a turn in an ACP chat.
+    Prompt {
+        id: u32,
+        text: String,
+        /// Attach a local file as an ACP resource link. May be repeated.
+        #[arg(long = "file")]
+        files: Vec<PathBuf>,
+    },
+    /// Stop the current ACP turn.
+    Cancel { id: u32 },
     /// Read a terminal as plain text.
     Capture { id: u32 },
     /// Send literal text to a terminal.
@@ -127,27 +140,35 @@ async fn main() -> Result<()> {
             window,
             name,
             agent,
+            acp,
             right_of,
             left_of,
             below,
             above,
             argv,
-        } => Request::New {
-            session,
-            window,
-            name,
-            agent,
-            split: [
-                (right_of, Direction::Right),
-                (left_of, Direction::Left),
-                (below, Direction::Down),
-                (above, Direction::Up),
-            ]
-            .into_iter()
-            .find_map(|(id, direction)| id.map(|target| Split { target, direction })),
-            argv,
-            cwd: Some(env::current_dir()?),
-        },
+        } => {
+            let launch = Launch {
+                session,
+                window,
+                name,
+                agent,
+                split: [
+                    (right_of, Direction::Right),
+                    (left_of, Direction::Left),
+                    (below, Direction::Down),
+                    (above, Direction::Up),
+                ]
+                .into_iter()
+                .find_map(|(id, direction)| id.map(|target| Split { target, direction })),
+                argv,
+                cwd: Some(env::current_dir()?),
+            };
+            if acp {
+                Request::Acp(launch)
+            } else {
+                Request::New(launch)
+            }
+        }
         Command::Files {
             path,
             session,
@@ -161,6 +182,15 @@ async fn main() -> Result<()> {
         },
         Command::Open { id, path } => Request::OpenPath { id, path },
         Command::List => Request::List,
+        Command::Prompt { id, text, files } => {
+            let cwd = env::current_dir()?;
+            Request::Prompt {
+                id,
+                text,
+                files: files.into_iter().map(|path| cwd.join(path)).collect(),
+            }
+        }
+        Command::Cancel { id } => Request::Cancel { id },
         Command::Capture { id } => Request::Capture { id },
         Command::Send {
             id,
@@ -234,7 +264,11 @@ async fn main() -> Result<()> {
                 field("name"),
                 field("status"),
                 token,
-                field("message")
+                if field("kind") == "acp" {
+                    field("message").escape_debug().to_string()
+                } else {
+                    field("message").to_owned()
+                }
             );
         }
     } else if let Some(text) = result["text"].as_str() {

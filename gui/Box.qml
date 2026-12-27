@@ -12,13 +12,15 @@ FocusScope {
     signal splitRequested(string direction)
     signal zoomRequested()
     readonly property bool fileBox: info.kind === "files" || info.kind === "preview"
+    readonly property bool chatBox: info.kind === "acp"
     readonly property bool selected: Theme.mac ? focus : activeFocus
-    readonly property int token: info.token || 0
+    readonly property int token: chatBox ? 0 : info.token || 0
     readonly property color statusInk: Theme.statusColor(info.status)
     clip: true
 
     function activate() {
-        if (token) answer.forceActiveFocus()
+        if (chatBox && content.item) content.item.activate()
+        else if (token) answer.forceActiveFocus()
         else content.forceActiveFocus()
     }
     function submit() {
@@ -60,7 +62,7 @@ FocusScope {
                 anchors.rightMargin: 4
                 spacing: Theme.mac ? 3 : 5
                 Icon {
-                    symbol: box.fileBox ? (box.info.kind === "files" ? "folder" : "file") : "terminal"
+                    symbol: box.chatBox ? "chat" : box.fileBox ? (box.info.kind === "files" ? "folder" : "file") : "terminal"
                     ink: box.selected ? (Theme.mac ? Theme.ink : Theme.mint) : Theme.muted
                     implicitWidth: Theme.mac ? 15 : 18
                     implicitHeight: implicitWidth
@@ -140,7 +142,7 @@ FocusScope {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: prompt.implicitHeight + 20
-            visible: box.info.message !== "" || box.token !== 0
+            visible: !box.chatBox && (box.info.message !== "" || box.token !== 0)
             color: box.info.status === "waiting" ? "#302c2a" : Theme.rail
             ColumnLayout {
                 id: prompt
@@ -197,14 +199,22 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             focus: true
-            sourceComponent: box.fileBox ? files : shell
+            sourceComponent: box.chatBox ? chat : box.fileBox ? files : shell
         }
     }
     Rectangle {
         anchors.fill: parent
-        visible: Theme.mac && !box.selected && !hover.hovered && !box.token
+        visible: Theme.mac && !box.selected && !hover.hovered && !box.info.token
         color: "#34000000"
         radius: 9
+    }
+    Component {
+        id: chat
+        ChatBox {
+            boxId: box.boxId
+            info: box.info
+            focus: true
+        }
     }
     Component {
         id: files

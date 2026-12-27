@@ -1,3 +1,4 @@
+mod acp;
 mod files;
 
 use std::{
@@ -28,7 +29,7 @@ use tokio::{
 };
 
 use crate::{
-    protocol::{Direction, Request, Status, frame},
+    protocol::{Direction, Launch, Request, Status, frame},
     pty::{self, Integration, Pty},
 };
 
@@ -66,6 +67,7 @@ impl Tile {
 
 enum Content {
     Terminal(Box<TerminalBox>),
+    Acp(Box<acp::Chat>),
     Directory,
     Preview { path: PathBuf, source: Option<u32> },
 }
@@ -114,6 +116,13 @@ struct Server {
 }
 
 impl Server {
+    fn chat(&mut self, id: u32) -> Result<&mut acp::Chat> {
+        match &mut self.boxes.get_mut(&id).context("unknown box")?.content {
+            Content::Acp(chat) => Ok(chat),
+            _ => bail!("not an ACP box"),
+        }
+    }
+
     fn terminal(&mut self, id: u32) -> Result<&mut TerminalBox> {
         match &mut self.boxes.get_mut(&id).context("unknown box")?.content {
             Content::Terminal(terminal) => Ok(terminal),
@@ -164,6 +173,7 @@ impl Server {
                     "cwd": b.cwd, "running": false, "status": "idle", "message": "", "token": null,
                 });
                 match &b.content {
+                    Content::Acp(chat) => chat.describe(&mut info),
                     Content::Terminal(t) => {
                         info["kind"] = "terminal".into();
                         info["running"] = t.pty.is_some().into();
@@ -246,7 +256,9 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
     // File I/O can stall on a mount. Resolve paths and read on the blocking
     // pool without holding the workspace borrow or delaying PTY callbacks.
     let mut result = json!({"ok": true});
-    match serde_json::from_value(data)? {
+    let request = serde_json::from_value(data)?;
+    let acp = matches!(request, Request::Acp(_));
+    match request {
         Request::Files {
             session,
             window,
@@ -259,18 +271,34 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
         }
         Request::List => return Ok(Reply::Once(state.borrow().list())),
         Request::Watch => return Ok(Reply::Watch(state.borrow().changed.subscribe())),
-        Request::New {
-            session,
-            window,
-            name,
-            cwd,
-            argv,
-            agent,
-            split,
-        } => {
+        Request::Chat { id } => return Ok(state.borrow_mut().chat(id)?.subscribe()),
+        Request::Prompt { id, text, files } => {
+            let files = acp::check_files(files).await?;
+            state.borrow_mut().chat(id)?.prompt(text, &files)?;
+        }
+        Request::Cancel { id } => state.borrow_mut().chat(id)?.cancel()?,
+        Request::Configure { id, option, value } => {
+            state.borrow_mut().chat(id)?.configure(option, value)?;
+        }
+        Request::New(launch) | Request::Acp(launch) => {
+            let Launch {
+                session,
+                window,
+                name,
+                cwd,
+                argv,
+                agent,
+                split,
+            } = launch;
             let mut server = state.borrow_mut();
             let id = server.next_id;
-            let name = name.unwrap_or_else(|| format!("Box {id}"));
+            let name = name.unwrap_or_else(|| {
+                if acp {
+                    format!("ACP chat {id}")
+                } else {
+                    format!("Box {id}")
+                }
+            });
             validate_labels(&session, &window, &name)?;
             if let Some(split) = &split {
                 let target = server
@@ -285,61 +313,15 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
             }
             let cwd = cwd.unwrap_or(std::env::current_dir()?);
             ensure!(cwd.is_absolute(), "cwd must be absolute");
-            let mut terminal = Terminal::new(TerminalOptions {
-                cols: pty::COLS,
-                rows: pty::ROWS,
-                max_scrollback: 4_000_000,
-            })?;
-            terminal.set_continuation_max_bytes(1024 * 1024)?;
-            let background = if cfg!(target_os = "macos") {
-                "#0e1115"
+            let content = if acp {
+                ensure!(
+                    !agent,
+                    "ACP and terminal agent modes are mutually exclusive"
+                );
+                Content::Acp(Box::new(acp::Chat::spawn(state, id, &cwd, &argv)?))
             } else {
-                "#10141c"
+                launch_terminal(state, &server.socket, id, &cwd, &argv, agent)?
             };
-            terminal.set_default_bg_color(Some(RgbColor::parse(background)?))?;
-            terminal.set_default_fg_color(Some(RgbColor::parse("#dce4ef")?))?;
-            terminal.set_color_scheme(Some(ColorScheme::Dark));
-            let (integration, channel) = if agent {
-                ensure!(!argv.is_empty(), "agent mode requires an explicit command");
-                let (host, child) = std::os::unix::net::UnixStream::pair()?;
-                host.set_nonblocking(true)?;
-                (Integration::Agent(child), Some(UnixStream::from_std(host)?))
-            } else {
-                (Integration::Control(&server.socket), None)
-            };
-            let reader = Rc::downgrade(state);
-            let exit = reader.clone();
-            let mut pty = Pty::spawn(
-                id,
-                integration,
-                &cwd,
-                &argv,
-                move |bytes| {
-                    if let Some(state) = reader.upgrade()
-                        && let Ok(b) = state.borrow_mut().terminal(id)
-                    {
-                        b.output(bytes);
-                    }
-                },
-                move |ok, message| {
-                    if let Some(state) = exit.upgrade() {
-                        let mut server = state.borrow_mut();
-                        if let Ok(b) = server.terminal(id) {
-                            b.pty = None;
-                            b.pending = None;
-                            b.status = if ok { Status::Done } else { Status::Failed };
-                            b.message = message;
-                            server.changed();
-                        }
-                    }
-                },
-            )?;
-            if let Some(channel) = channel {
-                let state = state.clone();
-                pty.run_agent_channel(async move {
-                    let _ = client(channel, state, Peer::Agent(id)).await;
-                });
-            }
             // Mutate the layout only after the child was successfully spawned.
             let tile = if let Some(split) = split {
                 let target = &mut server.boxes.get_mut(&split.target).unwrap().tile;
@@ -362,14 +344,7 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
                 window,
                 name,
                 cwd,
-                content: Content::Terminal(Box::new(TerminalBox {
-                    terminal,
-                    pty: Some(pty),
-                    output: broadcast::channel(256).0,
-                    status: Status::Idle,
-                    message: String::new(),
-                    pending: None,
-                })),
+                content,
             });
             result["id"] = id.into();
         }
@@ -444,6 +419,11 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
         Request::Answer { id, token, text } => {
             validate(&text, 4096)?;
             let mut server = state.borrow_mut();
+            if let Ok(chat) = server.chat(id) {
+                chat.answer(token, &text)?;
+                server.changed();
+                return Ok(Reply::Once(result));
+            }
             let b = server.terminal(id)?;
             ensure!(
                 b.pending.as_ref().is_some_and(|q| q.token == token),
@@ -459,6 +439,79 @@ async fn request(state: &Shared, peer: Peer, line: &[u8]) -> Result<Reply> {
     }
     state.borrow().changed();
     Ok(Reply::Once(result))
+}
+
+fn launch_terminal(
+    state: &Shared,
+    socket: &Path,
+    id: u32,
+    cwd: &Path,
+    argv: &[String],
+    agent: bool,
+) -> Result<Content> {
+    let mut terminal = Terminal::new(TerminalOptions {
+        cols: pty::COLS,
+        rows: pty::ROWS,
+        max_scrollback: 4_000_000,
+    })?;
+    terminal.set_continuation_max_bytes(1024 * 1024)?;
+    let background = if cfg!(target_os = "macos") {
+        "#0e1115"
+    } else {
+        "#10141c"
+    };
+    terminal.set_default_bg_color(Some(RgbColor::parse(background)?))?;
+    terminal.set_default_fg_color(Some(RgbColor::parse("#dce4ef")?))?;
+    terminal.set_color_scheme(Some(ColorScheme::Dark));
+    let (integration, channel) = if agent {
+        ensure!(!argv.is_empty(), "agent mode requires an explicit command");
+        let (host, child) = std::os::unix::net::UnixStream::pair()?;
+        host.set_nonblocking(true)?;
+        (Integration::Agent(child), Some(UnixStream::from_std(host)?))
+    } else {
+        (Integration::Control(socket), None)
+    };
+    let reader = Rc::downgrade(state);
+    let exit = reader.clone();
+    let mut pty = Pty::spawn(
+        id,
+        integration,
+        cwd,
+        argv,
+        move |bytes| {
+            if let Some(state) = reader.upgrade()
+                && let Ok(b) = state.borrow_mut().terminal(id)
+            {
+                b.output(bytes);
+            }
+        },
+        move |ok, message| {
+            if let Some(state) = exit.upgrade() {
+                let mut server = state.borrow_mut();
+                if let Ok(b) = server.terminal(id) {
+                    b.pty = None;
+                    b.pending = None;
+                    b.status = if ok { Status::Done } else { Status::Failed };
+                    b.message = message;
+                    server.changed();
+                }
+            }
+        },
+    )?;
+    if let Some(channel) = channel {
+        let state = state.clone();
+        pty.run_agent_channel(async move {
+            let _ = client(channel, state, Peer::Agent(id)).await;
+        });
+    }
+    Ok(Content::Terminal(Box::new(TerminalBox {
+        terminal,
+        pty: Some(pty),
+        output: broadcast::channel(256).0,
+        status: Status::Idle,
+        message: String::new(),
+        pending: None,
+    })))
 }
 
 async fn client(stream: UnixStream, state: Shared, peer: Peer) -> Result<()> {

@@ -29,20 +29,41 @@ pub struct Split {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct Launch {
+    pub session: String,
+    pub window: String,
+    pub name: Option<String>,
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub agent: bool,
+    pub split: Option<Split>,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     List,
     Watch,
-    New {
-        session: String,
-        window: String,
-        name: Option<String>,
-        cwd: Option<PathBuf>,
+    New(Launch),
+    Acp(Launch),
+    Chat {
+        id: u32,
+    },
+    Prompt {
+        id: u32,
+        text: String,
         #[serde(default)]
-        argv: Vec<String>,
-        #[serde(default)]
-        agent: bool,
-        split: Option<Split>,
+        files: Vec<PathBuf>,
+    },
+    Cancel {
+        id: u32,
+    },
+    Configure {
+        id: u32,
+        option: String,
+        value: String,
     },
     Files {
         session: String,

@@ -15,9 +15,11 @@ else()
 endif()
 
 set(CMAKE_AUTOMOC ON)
-qt_add_executable(manyworlds gui/main.cpp gui/workspace.cpp gui/terminal.cpp gui/filereader.h)
+qt_add_executable(manyworlds gui/main.cpp gui/workspace.cpp gui/terminal.cpp gui/filereader.h
+    gui/chatstream.h gui/chatformat.cpp)
 qt_add_resources(manyworlds "interface" PREFIX "/" BASE gui FILES
-    gui/Main.qml gui/Tiles.js gui/Box.qml gui/FileBox.qml gui/Sidebar.qml
+    gui/Main.qml gui/Tiles.js gui/Box.qml gui/FileBox.qml gui/ChatBox.qml gui/Sidebar.qml
+    gui/ChatMarkdown.qml gui/ChatCode.qml gui/ToolCard.qml gui/ChatPlan.qml gui/ChatSettings.qml
     gui/CommandPalette.qml gui/ActionButton.qml gui/Icon.qml gui/Theme.qml)
 target_compile_features(manyworlds PRIVATE cxx_std_20)
 target_compile_definitions(manyworlds PRIVATE QT_NO_KEYWORDS)

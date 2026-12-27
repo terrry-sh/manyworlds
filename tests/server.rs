@@ -227,6 +227,228 @@ impl Server {
 }
 
 #[test]
+fn acp_chat_streams_without_a_terminal_and_keeps_its_session() {
+    let server = Server::start();
+    assert_eq!(
+        server.cli(&["new", "--acp", "--", "python3", "tests/acp_agent.py"]),
+        "1\n"
+    );
+    let mut watch = server.connect(json!({"op":"watch"}));
+    let mut until = |status: &str| loop {
+        let info = read(&mut watch)["boxes"][0].clone();
+        assert_eq!(info["kind"], "acp");
+        assert_eq!(info["running"], true, "{info}");
+        if info["status"] == status {
+            break info;
+        }
+    };
+    assert_eq!(until("idle")["ready"], true);
+    for request in [
+        json!({"op":"attach","id":1}),
+        json!({"op":"input","id":1,"data":"YQ=="}),
+        json!({"op":"read_box","id":1}),
+        json!({"op":"prompt","id":1,"text":" \n"}),
+        json!({"op":"cancel","id":1}),
+    ] {
+        assert!(server.call(request)["error"].is_string());
+    }
+    let mut chat = server.connect(json!({"op":"chat","id":1}));
+    assert_eq!(read(&mut chat)["messages"], json!([]));
+    server.cli(&["prompt", "1", "Read\nthis"]);
+    assert_eq!(read(&mut chat)["message"]["text"], "Read\nthis");
+    assert_eq!(read(&mut chat)["message"]["text"], "I’ll check ");
+    let delta = read(&mut chat);
+    assert_eq!(delta["event"], "append");
+    assert_eq!(delta["text"], "the project files.");
+    assert_eq!(read(&mut chat)["message"]["status"], "pending");
+    let info = until("waiting");
+    assert_eq!(info["options"][0]["optionId"], "yes");
+    let token = &info["token"];
+    assert!(server.call(json!({"op":"prompt","id":1,"text":"another"}))["error"].is_string());
+    let answer = json!({"op":"answer","id":1,"token":token,"text":"yes"});
+    assert!(
+        server.call(json!({"op":"answer","id":1,"token":token,"text":"other"}))["error"]
+            .is_string()
+    );
+    drop(chat);
+    assert_eq!(server.call(answer.clone())["ok"], true);
+    until("idle");
+    let snapshot = server.call(json!({"op":"chat","id":1}));
+    assert_eq!(
+        snapshot["messages"][1]["text"],
+        "I’ll check the project files."
+    );
+    assert_eq!(snapshot["messages"][2]["status"], "completed");
+    assert_eq!(snapshot["messages"][4]["text"], "Permission granted.");
+
+    server.cli(&["prompt", "1", "error"]);
+    until("idle");
+    server.cli(&["prompt", "1", "stop"]);
+    assert_ne!(until("waiting")["token"], *token);
+    assert!(server.call(answer)["error"].is_string());
+    server.cli(&["cancel", "1"]);
+    assert!(until("idle")["token"].is_null());
+    let mut chat = server.connect(json!({"op":"chat","id":1}));
+    let history = read(&mut chat);
+    let rows = history["messages"].as_array().unwrap();
+    assert_eq!(rows[6]["text"], "Try again");
+    assert_eq!(rows[rows.len() - 2]["status"], "cancelled");
+    assert_eq!(rows.last().unwrap()["text"], "Stopped");
+    server.cli(&["close", "1"]);
+    assert_eq!(chat.read_line(&mut String::new()).unwrap(), 0);
+}
+
+#[test]
+fn acp_proposed_diff_is_reviewable_before_permission_and_survives_updates() {
+    let server = Server::start();
+    server.cli(&["new", "--acp", "--", "python3", "tests/acp_agent.py"]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    while read(&mut watch)["boxes"][0]["ready"] != true {}
+    let mut chat = server.connect(json!({"op":"chat","id":1}));
+    let settings = read(&mut chat);
+    assert_eq!(
+        settings["options"][0]["choices"][1]["name"],
+        "Local · Thorough"
+    );
+    let change = json!({"op":"configure","id":1,"option":"model","value":"thorough"});
+    assert!(
+        server.call(json!({"op":"configure","id":1,"option":"model","value":"invalid"}))["error"]
+            .is_string()
+    );
+    assert_eq!(server.call(change.clone())["ok"], true);
+    let confirmed = read(&mut chat);
+    assert_eq!(confirmed["event"], "config");
+    assert_eq!(confirmed["options"][0]["current"], "thorough");
+    while read(&mut watch)["boxes"][0]["ready"] != true {}
+    server.cli(&["prompt", "1", "Add a greeting"]);
+    assert_eq!(read(&mut chat)["message"]["role"], "user");
+    let plan = read(&mut chat);
+    assert_eq!(plan["event"], "plan");
+    assert_eq!(plan["plan"][1]["status"], "in_progress");
+    let token = loop {
+        let info = read(&mut watch)["boxes"][0].clone();
+        assert_eq!(info["running"], true);
+        if info["status"] == "waiting" {
+            break info["token"].clone();
+        }
+    };
+    let snapshot = server.call(json!({"op":"chat","id":1}));
+    assert_eq!(snapshot["plan"], plan["plan"]);
+    assert_eq!(snapshot["options"], confirmed["options"]);
+    assert!(server.call(change)["error"].is_string());
+    let tool = &snapshot["messages"][2];
+    assert!(
+        snapshot["messages"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("```python\n")
+    );
+    assert_eq!(tool["status"], "pending");
+    assert_eq!(tool["kind"], "edit");
+    assert!(tool["input"].as_str().unwrap().contains("hello.py"));
+    let edit = &tool["diffs"][0];
+    assert_eq!(edit["path"], "hello.py");
+    assert_eq!(edit["added"], 1);
+    assert_eq!(edit["removed"], 1);
+    assert_eq!(edit["truncated"], false);
+    let patch = edit["patch"].as_str().unwrap();
+    assert!(patch.contains("-    return \"Hello!\"\n+    return f\"Hello, {name}!\""));
+    server.cli(&["answer", "1", &token.to_string(), "no"]);
+    while read(&mut watch)["boxes"][0]["ready"] != true {}
+    let after = server.call(json!({"op":"chat","id":1}));
+    assert_eq!(after["plan"][1]["status"], "pending");
+    let updated = &after["messages"][2];
+    assert_eq!(updated["diffs"], tool["diffs"]);
+    assert_eq!(updated["input"], tool["input"]);
+    assert_eq!(updated["status"], "failed");
+    assert_eq!(updated["output"], "Edit declined.");
+}
+
+#[test]
+fn acp_file_context_sends_encoded_resource_links_and_preserves_history() {
+    let server = Server::start();
+    server.cli(&["new", "--acp", "--", "python3", "tests/acp_agent.py"]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    while read(&mut watch)["boxes"][0]["ready"] != true {}
+    let root = server.dir.path();
+    for bad in [root.to_owned(), root.join("missing"), "relative".into()] {
+        let denied = server.call(json!({"op":"prompt","id":1,"text":"review","files":[bad]}));
+        assert!(denied["error"].is_string(), "{denied}");
+    }
+    let path = root.join("report #1 %?.md");
+    fs::write(&path, "this file body should not be transmitted").unwrap();
+    let mut chat = server.connect(json!({"op":"chat","id":1}));
+    assert_eq!(read(&mut chat)["messages"], json!([]));
+    server.cli(&[
+        "prompt",
+        "1",
+        "Compare these",
+        "--file",
+        path.to_str().unwrap(),
+        "--file",
+        "README.md",
+    ]);
+    assert_eq!(read(&mut chat)["message"]["text"], "Compare these");
+    let context = read(&mut chat)["message"].clone();
+    assert_eq!(context["role"], "context");
+    assert!(
+        context["text"]
+            .as_str()
+            .unwrap()
+            .contains("report #1 %?.md")
+    );
+    let result = read(&mut chat);
+    let links: Value = serde_json::from_str(result["message"]["text"].as_str().unwrap()).unwrap();
+    let links = links.as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    let readme = std::env::current_dir().unwrap().join("README.md");
+    for (link, file) in links.iter().zip([path, readme]) {
+        let uri = link["uri"].as_str().unwrap();
+        assert_eq!(
+            link,
+            &json!({"type":"resource_link", "name":file.file_name().unwrap().to_str().unwrap(), "uri":uri})
+        );
+        let decoded = percent_encoding::percent_decode_str(uri.strip_prefix("file://").unwrap())
+            .decode_utf8()
+            .unwrap();
+        assert_eq!(decoded, file.to_str().unwrap());
+    }
+    assert!(
+        links[0]["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("/report%20%231%20%25%3F.md")
+    );
+    let restored = server.call(json!({"op":"chat","id":1}));
+    assert_eq!(restored["messages"][1], context);
+}
+
+#[test]
+fn acp_startup_errors_are_visible_and_do_not_affect_other_boxes() {
+    let server = Server::start();
+    let mut new = json!({"op":"acp","session":"Main","window":"Terminal"});
+    assert!(server.call(new.clone())["error"].is_string());
+    new["argv"] = json!(["cat"]);
+    new["agent"] = json!(true);
+    assert!(server.call(new)["error"].is_string());
+    server.cli(&[
+        "new",
+        "--acp",
+        "--",
+        "sh",
+        "-c",
+        r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}'"#,
+    ]);
+    let mut watch = server.connect(json!({"op":"watch"}));
+    while read(&mut watch)["boxes"][0]["running"] == true {}
+    let chat = server.call(json!({"op":"chat","id":1}));
+    assert_eq!(chat["messages"][0]["text"], "unsupported ACP version");
+    server.cli(&["new", "--right-of", "1", "--", "cat"]);
+    assert!(server.call(json!({"op":"prompt","id":2,"text":"test"}))["error"].is_string());
+    assert_eq!(server.call(json!({"op":"list"}))["boxes"][1]["tile"], "r");
+}
+
+#[test]
 fn disconnected_terminal_restores_screen_and_keeps_running() {
     let server = Server::start();
     let script = r#"

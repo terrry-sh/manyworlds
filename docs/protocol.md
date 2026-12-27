@@ -120,6 +120,11 @@ characters. IDs and tokens are scoped to one server lifetime.
 | `op` | Fields | Result in addition to `v` |
 | --- | --- | --- |
 | `new` | `session`, `window`, optional `name`, absolute `cwd`, `argv` string array, `agent` boolean (default false), `split` object | `ok:true`, numeric `id` |
+| `acp` | same placement fields as `new`, required nonempty `argv`, no `agent:true` | `ok:true`, numeric `id` |
+| `chat` | ACP box `id` | history and live chat stream described below |
+| `prompt` | ACP box `id`, nonblank `text`, optional `files` array of absolute paths | `ok:true` when queued |
+| `configure` | ACP box `id`, `option` ID, `value` ID | `ok:true` when queued |
+| `cancel` | ACP box `id` | `ok:true` when cancellation is queued |
 | `files` | `session`, `window`, absolute `path`, optional `name` | `ok:true`, new browser or preview `id` |
 | `open_path` | browser `id`, `path` relative to the browser or absolute | `ok:true`, browser or linked preview `id` |
 | `read_box` | file box `id`, optional `filter` string and `hidden` boolean | listing or preview described below |
@@ -144,14 +149,14 @@ Example `list` or `watch` response:
 {"v":1,"boxes":[{"id":7,"kind":"terminal","session":"Main","window":"Development","name":"Agent","cwd":"/project","column":14,"tile":"","running":true,"status":"waiting","message":"Which suite?","token":12}]}
 ```
 
-The `token` field is `null` unless `ask` is pending. `watch` is a stream of
+The `token` field is `null` unless `ask` or an ACP permission is pending. `watch` is a stream of
 current state, not a log; intermediate changes may be coalesced.
 
 ### Layout
 
 Without `split`, `new` adds an independent column. To split a box, provide
 its ID in the same session and window and a direction (`left`, `right`,
-`up` or `down`). The new terminal occupies the requested side.
+`up` or `down`). The new terminal or ACP chat occupies the requested side.
 
 ```json
 {"v":1,"op":"new","session":"Main","window":"Development","cwd":"/project","split":{"target":7,"direction":"right"}}
@@ -166,6 +171,69 @@ At most 16 nested splits are allowed. Closing a leaf promotes its sibling
 subtree. Read the whole replacement list after changes; column numbers
 and paths can change while IDs stay stable. Divider ratios and zoom are
 client-local. A linked file preview gets a column just after its browser.
+
+## ACP chat boxes
+
+`acp` launches an Agent Client Protocol v1 process with pipes. A successful
+launch returns the ID immediately. `list` and `watch` show `kind:"acp"`,
+`running`, `ready` (accepts a prompt) and `canCancel` (turn in progress).
+The server performs `initialize` and `session/new` with the box's absolute
+working directory, no MCP servers and no optional client capabilities.
+Use an agent configured for authentication outside the client. Startup
+has a 60-second deadline. ACP messages are limited to 4 MiB per line.
+
+```json
+{"v":1,"op":"acp","session":"Main","window":"Chat","cwd":"/project","argv":["opencode","acp"]}
+{"v":1,"ok":true,"id":9}
+```
+
+Subscribe on a dedicated connection. `history` replaces the local transcript.
+`message` sets a zero-based index (append at the end); `append` adds text to
+the last row; `remove` drops the first row. Reconnect for a fresh snapshot
+if the stream drops. The server retains up to 256 rows, splitting long
+messages at 16 KiB UTF-8 boundaries.
+
+```json
+{"v":1,"op":"chat","id":9}
+{"v":1,"event":"history","messages":[]}
+{"v":1,"event":"message","index":0,"message":{"role":"user","text":"Hello","status":""}}
+{"v":1,"event":"message","index":1,"message":{"role":"agent","text":"Hi","status":""}}
+{"v":1,"event":"append","text":"!"}
+```
+
+`history` also contains `options` and `plan`. Subsequent `config` and
+`plan` events replace the corresponding arrays. Each plan step has
+`text` and `status`. Each select option has `id`, `name`, `current` and
+`choices` (`name`, `value`). Use `configure` while ready, for example
+`{"v":1,"op":"configure","id":9,"option":"model","value":"fast"}`.
+The server accepts only advertised values and publishes the confirmed
+configuration, including any dependent settings. Errors appear in the
+transcript. Modern `configOptions` take precedence over legacy modes
+and models.
+
+Tool rows include `kind`, `input`, `output`, textual `result` and `diffs`.
+Each diff contains `path`, unified `patch`, `added` and `removed` counts,
+`created` and `truncated`. A status-only update preserves prior details;
+new ACP `content` replaces the result and diffs. Per tool, each text field
+has an 8 KiB preview, and up to 16 edits share a 256 KiB source budget
+and 32 KiB of patches. The preview compares the agent's supplied texts;
+it does not read or modify the target path.
+
+On a separate connection, send `{"v":1,"op":"prompt","id":9,"text":"Hello"}`.
+Supply `files` to include up to 16 local regular files. For example,
+`"files":["/project/plan v2.md"]` adds a `resource_link` block with
+`name:"plan v2.md"` and `uri:"file:///project/plan%20v2.md"` after the
+text block. File contents are not embedded. A `context` row records the
+paths in the transcript. Invalid attachments reject the entire prompt.
+
+Only one turn runs at a time. The server forwards text, tracks tool
+titles and statuses, and reports errors in the transcript. For a permission
+request `watch` shows `status:"waiting"`, `message`, `token` and `options`
+with `name`, `kind` and `optionId`. Send `answer` with that token and the
+exact `optionId` as `text`. Pending requests are shown one at a time.
+`cancel` sends `session/cancel` and dismisses pending permissions; wait
+for `ready:true` before prompting again. The agent session lasts until
+the process exits or the box closes. Terminal operations reject ACP IDs.
 
 ## File boxes
 

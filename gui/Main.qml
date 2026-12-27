@@ -108,6 +108,16 @@ ApplicationWindow {
     }
     Action { id: toggleSidebar; text: "Toggle sidebar"; shortcut: Theme.mac ? "Ctrl+/" : "Ctrl+Shift+B"; onTriggered: sidebar.visible = !sidebar.visible }
     Action { id: openFiles; text: "Browse files"; shortcut: "Ctrl+Shift+E"; enabled: Workspace.online; onTriggered: app.browse() }
+    Action {
+        id: addChat
+        text: "New ACP chat"
+        shortcut: "Ctrl+Shift+A"
+        enabled: Workspace.online
+        onTriggered: {
+            directory.text = app.currentDirectory() || Workspace.currentPath()
+            chatDialog.open()
+        }
+    }
     Shortcut { sequence: "Ctrl+Shift+Right"; enabled: Theme.mac; onActivated: splitRight.trigger() }
     Shortcut { sequence: "Ctrl+Shift+Down"; enabled: Theme.mac; onActivated: splitDown.trigger() }
     Shortcut { sequence: "Ctrl+Alt+Left"; enabled: Theme.mac; onActivated: app.moveFocus("left") }
@@ -118,7 +128,7 @@ ApplicationWindow {
     CommandPalette {
         id: commands
         actions: [splitRight, splitDown, splitLeft, splitUp, bestFit, zoomBox, balance,
-                  openFiles, addWindow, addSession, toggleSidebar]
+                  openFiles, addChat, addWindow, addSession, toggleSidebar]
     }
     Connections {
         target: Workspace
@@ -144,6 +154,7 @@ ApplicationWindow {
         function onOnlineChanged() {
             if (!Workspace.online) {
                 creation.close()
+                chatDialog.close()
                 commands.close()
             }
         }
@@ -159,6 +170,7 @@ ApplicationWindow {
             onNewSession: app.newGroup(true)
             onNewWindow: app.newGroup(false)
             onBrowse: app.browse()
+            onNewChat: addChat.trigger()
             onShowCommands: commands.open()
             onHideSidebar: sidebar.visible = false
         }
@@ -198,6 +210,13 @@ ApplicationWindow {
                     hint: Theme.mac ? "New window  ⌘T" : "New window  ·  Ctrl+Shift+T"
                     enabled: Workspace.online
                     onClicked: app.newGroup(false)
+                }
+                ActionButton {
+                    text: viewport.width > 700 ? "Chat" : ""
+                    symbol: "chat"
+                    hint: Theme.mac ? "New ACP chat  ⇧⌘A" : "New ACP chat  ·  Ctrl+Shift+A"
+                    enabled: Workspace.online
+                    onClicked: addChat.trigger()
                 }
                 ActionButton {
                     text: viewport.width > 540 ? "Files" : ""
@@ -342,19 +361,76 @@ ApplicationWindow {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(400, viewport.width - 48)
-            text: Workspace.online ? "Start a shell here or run mw new in a project directory."
+            text: Workspace.online ? "Start a shell or chat with a coding agent."
                                    : "Run mw serve in a terminal to connect automatically."
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             color: Theme.muted
         }
-        ActionButton {
+        Row {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: Workspace.online
-            text: "Start shell"
-            symbol: "terminal"
-            primary: true
-            onClicked: app.newBox()
+            spacing: 8
+            ActionButton {
+                text: "Start shell"
+                symbol: "terminal"
+                primary: true
+                onClicked: app.newBox()
+            }
+            ActionButton {
+                text: "New ACP chat"
+                symbol: "chat"
+                onClicked: addChat.trigger()
+            }
+        }
+    }
+    Dialog {
+        id: chatDialog
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        focus: true
+        title: "New ACP chat"
+        onOpened: {
+            agentCommand.forceActiveFocus()
+            agentCommand.selectAll()
+        }
+        onAccepted: Workspace.startChat(agentCommand.text.trim(), directory.text)
+        contentItem: ColumnLayout {
+            spacing: 9
+            Label { text: "Agent command" }
+            TextField {
+                id: agentCommand
+                Layout.fillWidth: true
+                placeholderText: "e.g. opencode acp"
+                selectByMouse: true
+                onAccepted: if (startChat.enabled) chatDialog.accept()
+            }
+            Label {
+                text: "Use a local ACP agent. Double-quote paths containing spaces."
+                color: Theme.muted
+                font.pixelSize: 12
+            }
+            Label { text: "Working directory"; Layout.topMargin: 6 }
+            TextField {
+                id: directory
+                Layout.fillWidth: true
+                selectByMouse: true
+                onAccepted: if (startChat.enabled) chatDialog.accept()
+            }
+            RowLayout {
+                Layout.topMargin: 8
+                Item { Layout.fillWidth: true }
+                ActionButton { text: "Cancel"; onClicked: chatDialog.reject() }
+                ActionButton {
+                    id: startChat
+                    primary: true
+                    text: "Start chat"
+                    symbol: "chat"
+                    enabled: agentCommand.text.trim().length > 0 && directory.text.startsWith("/")
+                    onClicked: chatDialog.accept()
+                }
+            }
         }
     }
     Dialog {

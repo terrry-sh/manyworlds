@@ -14,8 +14,10 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 ghostty-vt = "=0.9.0"
 nix = { version = "0.31", features = ["fs", "term", "process", "user"] }
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+similar = "2.7"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]

@@ -131,7 +131,7 @@ pub(super) async fn read(state: &Shared, id: u32, hidden: bool, filter: String) 
         match &item.content {
             Content::Directory => (item.cwd.clone(), true),
             Content::Preview { path, .. } => (path.clone(), false),
-            Content::Terminal(_) => bail!("not a file box"),
+            Content::Terminal(_) | Content::Acp(_) => bail!("not a file box"),
         }
     };
     let view = spawn_blocking(move || -> Result<Value> {

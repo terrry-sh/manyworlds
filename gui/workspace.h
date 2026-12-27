@@ -30,6 +30,8 @@ public:
 
     Q_INVOKABLE void selectBox(int id);
     Q_INVOKABLE void create(QString session, QString window, QString cwd = {});
+    Q_INVOKABLE void startChat(const QString &command, const QString &cwd);
+    Q_INVOKABLE QString currentPath() const { return QDir::currentPath(); }
     Q_INVOKABLE void browse(QString cwd);
     Q_INVOKABLE QString displayPath(const QString &path) const;
     Q_INVOKABLE void send(const QJsonObject &command);

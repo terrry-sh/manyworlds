@@ -1,3 +1,5 @@
+#include "chatformat.h"
+#include "chatstream.h"
 #include "filereader.h"
 #include "terminal.h"
 #include "workspace.h"
@@ -44,15 +46,20 @@ int main(int argc, char **argv) {
 #endif
 
     Workspace workspace;
+    ChatFormat chatFormat;
+    qmlRegisterSingletonInstance("Manyworlds", 1, 0, "ChatFormat", &chatFormat);
     qmlRegisterSingletonInstance("Manyworlds", 1, 0, "Workspace", &workspace);
     qmlRegisterSingletonType(QUrl("qrc:/Theme.qml"), "Manyworlds", 1, 0, "Theme");
     qmlRegisterType<Terminal>("Manyworlds", 1, 0, "Terminal");
     qmlRegisterType<FileReader>("Manyworlds", 1, 0, "FileReader");
+    qmlRegisterType<ChatStream>("Manyworlds", 1, 0, "ChatStream");
     QQmlApplicationEngine engine;
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
 #ifdef Q_OS_MACOS
-    if (auto *window = qobject_cast<QWindow *>(engine.rootObjects().first()))
+    // Only Cocoa window IDs are NSView pointers (e.g. not the offscreen platform).
+    if (auto *window = qobject_cast<QWindow *>(engine.rootObjects().first());
+        window && app.platformName() == "cocoa")
         configureTitleBar(window);
 #endif
     workspace.start();

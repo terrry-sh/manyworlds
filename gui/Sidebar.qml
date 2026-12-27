@@ -10,6 +10,7 @@ Rectangle {
     signal newSession()
     signal newWindow()
     signal browse()
+    signal newChat()
     signal showCommands()
     signal hideSidebar()
     color: Theme.rail
@@ -63,13 +64,19 @@ Rectangle {
             Layout.bottomMargin: 4
             Layout.fillWidth: true
             Layout.leftMargin: rail.titleBarInset - parent.anchors.leftMargin
-            spacing: 4
+            spacing: 1
             ActionButton {
                 symbol: "sidebar"
                 hint: "Hide sidebar  ⌘/"
                 onClicked: rail.hideSidebar()
             }
             Item { Layout.fillWidth: true }
+            ActionButton {
+                symbol: "chat"
+                enabled: Workspace.online
+                hint: "New ACP chat  ⇧⌘A"
+                onClicked: rail.newChat()
+            }
             ActionButton {
                 symbol: "folder"
                 enabled: Workspace.online
@@ -196,7 +203,8 @@ Rectangle {
                                         anchors.centerIn: parent
                                         width: 13; height: 13
                                         ink: "white"
-                                        symbol: group.modelData.kind === "files" ? "folder" :
+                                    symbol: group.modelData.kind === "files" ? "folder" :
+                                            group.modelData.kind === "acp" ? "chat" :
                                                 group.modelData.kind === "preview" ? "file" : "terminal"
                                     }
                                     Rectangle {

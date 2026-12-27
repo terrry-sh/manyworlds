@@ -49,8 +49,15 @@ snapshot, applies output to libghostty and coalesces updates once per frame.
 the item replaces only the changed row textures. Qt Quick composites the
 rows and the QML cursor using the selected graphics backend.
 
-The box loader instantiates either a terminal or a native file view. The
-server resolves paths and performs bounded reads on Tokio's blocking pool.
+The box loader selects a terminal, ACP chat or native file view. An ACP
+box runs one child process with piped stdin/stdout. The server owns the
+JSON-RPC session, prompt lifetime and bounded transcript. The `chat`
+subscription carries text and tool updates independently of `watch`, so
+streaming tokens don't refresh the entire workspace. Permission choices
+use the same box and token checks as direct agent questions.
+
+For file boxes, the server resolves paths and performs bounded reads on
+Tokio's blocking pool.
 Each visible file view uses its own connection for `read_box` and watches
 its local path for changes. The UI coalesces refreshes and drops superseded
 responses. Browser navigation and the linked preview survive client

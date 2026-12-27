@@ -42,6 +42,7 @@ Button {
             Text {
                 visible: text !== ""
                 text: button.text
+                textFormat: Text.PlainText
                 color: button.ink
                 font.pixelSize: 13
                 font.weight: button.primary ? Font.DemiBold : Font.Medium

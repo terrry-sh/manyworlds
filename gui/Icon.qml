@@ -18,6 +18,31 @@ Canvas {
         c.lineJoin = "round"
         c.beginPath()
         switch (symbol) {
+        case "settings":
+            c.moveTo(3, 6); c.lineTo(6, 6)
+            c.moveTo(10, 6); c.lineTo(17, 6)
+            c.moveTo(10, 6); c.arc(8, 6, 2, 0, 2 * Math.PI)
+            c.moveTo(3, 14); c.lineTo(10, 14)
+            c.moveTo(14, 14); c.lineTo(17, 14)
+            c.moveTo(14, 14); c.arc(12, 14, 2, 0, 2 * Math.PI)
+            break
+        case "attach":
+            c.moveTo(8, 12); c.lineTo(13, 7)
+            c.bezierCurveTo(15, 5, 18, 8, 16, 10)
+            c.lineTo(9, 17); c.bezierCurveTo(5, 21, -1, 15, 3, 11)
+            c.lineTo(11, 3); c.bezierCurveTo(16, -2, 23, 5, 18, 10)
+            c.lineTo(11, 17)
+            break
+        case "chat":
+            c.moveTo(5, 14); c.lineTo(3, 14); c.lineTo(3, 3)
+            c.lineTo(17, 3); c.lineTo(17, 14); c.lineTo(10, 14)
+            c.lineTo(5, 18); c.closePath()
+            c.moveTo(7, 7); c.lineTo(13, 7)
+            c.moveTo(7, 10); c.lineTo(10, 10)
+            break
+        case "stop":
+            c.roundedRect(4, 4, 12, 12, 2, 2)
+            break
         case "downSplit":
             c.roundedRect(2, 3, 16, 14, 2, 2)
             c.moveTo(2, 10); c.lineTo(18, 10)

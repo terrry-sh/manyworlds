@@ -1,0 +1,8 @@
+[tools]
+rust = { version = "1.96", profile = "minimal", components = ["clippy", "rustfmt"] }
+cmake = "4.4.3"
+just = "1.58.0"
+python = "3.13"
+shellcheck = "0.11.0"
+# Linux builds libghostty-vt from source; macOS uses the prebuilt XCFramework.
+zig = { version = "0.17", os = ["linux"] }

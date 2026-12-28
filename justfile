@@ -13,6 +13,24 @@ cargo := if bundled == 'true' { 'GHOSTTY_VT_LIB_DIR=' + quote(env('GHOSTTY_VT_LI
 default:
     @just --list --unsorted
 
+# Install development tools and native packages (Homebrew or APT).
+deps: _system-deps
+    mise install
+
+[macos]
+[private]
+_system-deps:
+    brew install qtdeclarative
+
+[linux]
+[private]
+_system-deps:
+    sudo apt-get update
+    sudo apt-get install build-essential pkg-config curl libssl-dev fonts-dejavu-core \
+        qt6-base-dev qt6-declarative-dev qml6-module-qtqml qml6-module-qtqml-workerscript \
+        qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+        qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-dialogs
+
 # Build the release CLI, server and desktop for this platform.
 build:
     sh scripts/build-{{ os() }}.sh

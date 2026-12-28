@@ -230,13 +230,32 @@ messages, terminal streams, and the desktop client.
 
 ## Development
 
-With [just](https://just.systems/) installed, run `just` to list commands.
+Install [mise](https://mise.jdx.dev/getting-started.html). On macOS, install
+Homebrew and the Xcode Command Line Tools first (`xcode-select --install`).
+From the repository root:
+
+```sh
+mise trust
+mise install just
+mise exec -- just deps
+mise exec -- just dev
+```
+
+`just deps` installs the tools in `mise.toml` and the native packages via
+Homebrew on macOS or APT on Debian and Ubuntu. On other Linux distributions,
+install the native equivalents from [Build on Linux](#build-on-linux) with
+your package manager, then run `mise install`.
+
+If mise is activated in your shell, run `just` directly instead of
+`mise exec -- just`. You can also use your own toolchain and run `just`
+without mise. Run `just` to list commands.
 `just build` uses the platform build script above. For an isolated workspace,
 run `just dev`: it builds the app, starts a temporary server and opens the
 desktop. Closing that desktop ends only the temporary sessions.
 
 | Command | Purpose |
 | --- | --- |
+| `just deps` | Install development tools and native packages. |
 | `just run` | Build and launch the desktop. On Linux, start `just serve` in another terminal first. |
 | `just gui` | Launch the existing desktop build. |
 | `just cli` | Build the release server and CLI without Qt. |
